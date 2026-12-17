@@ -7,9 +7,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mini_me.sft.compare import chunks, compare, losses
+from mini_me.sft.compare import chunks, compare, losses, validate
 from mini_me.sft.context_probe import PROBLEMS, probe_ids
-from mini_me.sft.heldout import Case, describe, distractors, normalized, overlap, summary
+from mini_me.sft.heldout import (
+    Case, cases, describe, distractors, normalized, overlap, summary, validation_metrics,
+)
 
 
 def fixture():
@@ -21,6 +23,23 @@ def fixture():
 
 
 class PairTests(unittest.TestCase):
+    def test_selection_excludes_eos_and_uses_equal_answer_weight(self):
+        # Each judgment receives a matched and a mismatched prompt. Style has no match.
+        values = [(7, 4), (8, 5), (10, 8), (4, 3), (4, 1)]
+        with patch("mini_me.sft.compare.losses", side_effect=values):
+            rows = validate(None, fixture())
+        self.assertEqual([r["body_nll"] for r in rows], [2, 4, 1])
+        self.assertEqual([r["preferred"] for r in rows], [True, False, None])
+        stats = validation_metrics(rows)
+        self.assertAlmostEqual(stats["score"], 2.2)
+        self.assertEqual((stats["paired"], stats["preferred"]), (2, 1))
+        with self.assertRaises(ValueError):
+            validation_metrics(rows[:2])
+        with self.assertRaises(ValueError):
+            cases(None, None, [], 128, split="train")
+        with self.assertRaisesRegex(ValueError, "评估集为空"):
+            cases(None, None, [{"split": "test"}], 128, split="validation")
+
     def test_describe_separates_body_mass_eos_truncation_and_context_pairs(self):
         rows = [
             dict(

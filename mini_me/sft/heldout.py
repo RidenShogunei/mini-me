@@ -24,10 +24,12 @@ class Case:
         return self.ref.partition(":")[0]
 
 
-def cases(tok, pool, test_index, limit):
+def cases(tok, pool, index, limit, *, split="test"):
+    if split not in ("validation", "test"):
+        raise ValueError("只可评估验证集或测试集")
     examples = []
-    for entry in test_index:
-        if entry["split"] != "test":
+    for entry in index:
+        if entry["split"] != split:
             continue
         row = pool.records[entry["ref"]]
         messages = [dict(role=k, content=t) for k, t in row.prompt]
@@ -41,7 +43,7 @@ def cases(tok, pool, test_index, limit):
         examples.append(Case(row.ref, row.kind, entry["group"], tuple(prompt),
                              tuple(tokens["labels"][first:]), row.answer))
     if not examples or len({x.ref for x in examples}) != len(examples):
-        raise ValueError("测试集为空或存在重复项")
+        raise ValueError("评估集为空或存在重复项")
     return examples
 
 
@@ -57,6 +59,21 @@ def distractors(examples):
                                         fingerprint(row.ref, x.ref))
             ).ref
     return result
+
+
+def validation_metrics(rows):
+    """Equal weight per answer within a kind, excluding the termination token."""
+    averages = {}
+    for kind in ("judgment", "style"):
+        values = [r["body_nll"] for r in rows if r["kind"] == kind]
+        if not values or not all(map(math.isfinite, values)):
+            raise ValueError("验证集缺少有效的分项损失")
+        averages[kind] = statistics.mean(values)
+    pairs = [r for r in rows if r["preferred"] is not None]
+    if not pairs:
+        raise ValueError("无可用的上下文对照")
+    return dict(averages, score=0.6 * averages["judgment"] + 0.4 * averages["style"],
+                rows=len(rows), paired=len(pairs), preferred=sum(r["preferred"] for r in pairs))
 
 
 def normalized(text):

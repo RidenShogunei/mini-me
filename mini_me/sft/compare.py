@@ -10,7 +10,7 @@ from pathlib import Path
 
 from mini_me.clean.pipeline import REPO, _digest
 from .adapter import quantized
-from .heldout import cases, distractors, overlap, summary
+from .heldout import cases, distractors, overlap, summary, validation_metrics
 from .preflight import check, tokenizer, tokenizer_id
 from .samples import digest
 from .sources import load, read_checked
@@ -26,7 +26,7 @@ def store(path, obj):
     tmp.replace(path)
 
 
-def resolve(args, tok):
+def resolve(args, tok, *, split="test"):
     pool = load(args.wechat, args.chatgpt, args.history)
     policy = read(args.review)
     train = read(args.adapter / "run.json")
@@ -43,9 +43,9 @@ def resolve(args, tok):
         raise ValueError("基座文件与训练时不同")
     manifest = read(args.samples / "manifest.json")
     index = read_checked(args.samples / "index.jsonl", manifest["checksums"]["index.jsonl"])
-    held = cases(tok, pool, index, args.limit)
-    if len(held) != train["splits"]["test"]["rows"]:
-        raise ValueError("测试条数不符")
+    held = cases(tok, pool, index, args.limit, split=split)
+    if len(held) != train["splits"][split]["rows"]:
+        raise ValueError("评估条数不符")
     return held, train
 
 
@@ -119,6 +119,27 @@ def losses(model, prompt, target):
     return full, body
 
 
+def score_row(model, row, prompts, paired):
+    full, body = losses(model, row.prompt, row.response)
+    other = None
+    if row.ref in paired:
+        other = losses(model, prompts[paired[row.ref]], row.response)[1]
+    return dict(nll=full, body=body, other_body=other)
+
+
+def validate(model, examples):
+    prompts = {r.ref: r.prompt for r in examples}
+    paired = distractors(examples)
+    rows = []
+    for row in examples:
+        score = score_row(model, row, prompts, paired)
+        other = score["other_body"]
+        rows.append(dict(ref=row.ref, group=row.group, kind=row.kind,
+                         body_nll=score["body"] / (len(row.response) - 1),
+                         preferred=None if other is None else score["body"] < other))
+    return rows
+
+
 def compare(model, tok, examples, out, max_new):
     import torch
 
@@ -151,13 +172,7 @@ def compare(model, tok, examples, out, max_new):
                 rows = examples[start:start + 25]
                 path = out / f"{side}-scores-{start:04}.json"
                 if not path.exists():
-                    scores = {}
-                    for r in rows:
-                        full, body = losses(model, r.prompt, r.response)
-                        other = None
-                        if r.ref in paired:
-                            other = losses(model, prompts[paired[r.ref]], r.response)[1]
-                        scores[r.ref] = dict(nll=full, body=body, other_body=other)
+                    scores = {r.ref: score_row(model, r, prompts, paired) for r in rows}
                     store(path, scores)
                 scores = read(path)
                 if list(scores) != [r.ref for r in rows]:
@@ -176,7 +191,9 @@ def options():
         parser.add_argument("--" + option, type=Path, required=option not in {"wechat", "chatgpt"})
     parser.add_argument("--history", action="append", default=[], type=Path)
     parser.add_argument("--limit", type=int, default=2048)
-    parser.add_argument("--probe", action="store_true", help="额外做合成的远距离条件选择检查")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--probe", action="store_true", help="额外做合成的远距离条件选择检查")
+    modes.add_argument("--validation-only", action="store_true", help="只计算验证集原话和错配前文损失")
     parser.add_argument("--max-new-tokens", type=int, default=192)
     return parser.parse_args()
 
@@ -191,13 +208,15 @@ def main():
     if dest.exists() or dest.is_relative_to(REPO):
         raise FileExistsError("需要仓库外的新目录")
     tok = tokenizer(args.model)
-    examples, trained = resolve(args, tok)
-    if (args.max_new_tokens < 1 or max(len(r.prompt) for r in examples)
+    split = "validation" if args.validation_only else "test"
+    examples, trained = resolve(args, tok, split=split)
+    if not args.validation_only and (args.max_new_tokens < 1 or max(len(r.prompt) for r in examples)
             + max(args.max_new_tokens, max(len(r.response) for r in examples)) > args.limit):
         raise ValueError("生成长度或上下文不足")
     identity = dict(manifest=trained["manifest"], adapter=trained["adapter"],
                     tokenizer=trained["tokenizer"], base=digest(trained["base"]),
-                    greedy=True, thinking=False, max_new_tokens=args.max_new_tokens,
+                    split=split, greedy=not args.validation_only, thinking=False,
+                    max_new_tokens=0 if args.validation_only else args.max_new_tokens,
                     code=_digest(Path(__file__)), metrics=_digest(Path(__file__).with_name("heldout.py")),
                     seed=42)
     scratch = dest.parent / (dest.name + "-pending")
@@ -214,6 +233,15 @@ def main():
     model = load_pair(args.model, args.adapter)
     dtype = torch.bfloat16 if trained["settings"]["bf16"] else torch.float16
     with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+        if args.validation_only:
+            rows = validate(model, examples)
+            metrics = validation_metrics(rows)
+            store(scratch / "scores.json", rows)
+            store(scratch / "summary.json", dict(metrics=metrics, evaluation=identity,
+                                                scores_sha256=_digest(scratch / "scores.json")))
+            scratch.rename(dest)
+            print(json.dumps(metrics), flush=True)
+            return
         results = compare(model, tok, examples, scratch, args.max_new_tokens)
     stats = summary(results)
     store(scratch / "pairs.json", results)
