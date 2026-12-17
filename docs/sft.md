@@ -79,6 +79,8 @@ $env:MINIME_TOKENIZER = $tok
 
 ## 独立适配器入口
 
+对于单条 Qwen3 样本，保留全长输入与注意力，只在预测本人首字所需的前一个位置及后续位置计算词表分数。标签同步保留移位所需的位置。批量补齐时沿用完整标签和掩码。合成测试核对两种路径的损失一致性。运行时检查可训练参数只属于 LoRA，并记录优化步、训练与验证损失、峰值显存及适配器校验值。出现非有限损失或缺少验证记录时不发布适配器。
+
 [训练入口](../mini_me/sft/adapter.py)使用 Transformers Trainer 和 [PEFT 的 QLoRA 方法](https://huggingface.co/docs/peft/en/developer_guides/quantization)。在独立环境中先安装适用于本机的 CUDA 版 PyTorch，再安装 [SFT 依赖](../requirements/sft.txt)。以下是 Windows 和 CUDA 12.6 的配置示例。所有测试只使用合成消息。
 
 ```powershell

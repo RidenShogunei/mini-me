@@ -59,6 +59,12 @@ class LaunchTests(unittest.TestCase):
                 self.assertTrue((batch["labels"][batch["attention_mask"] == 0] == -100).all())
                 model.eval()
                 with torch.no_grad():
+                    full = {k: torch.tensor([v]) for k, v in long.items()}
+                    suffix = runner.data_collator([long])
+                    self.assertTrue(torch.equal(suffix["input_ids"], full["input_ids"]))
+                    self.assertEqual(suffix["logits_to_keep"],
+                                     (full["labels"] != -100).sum().item() + 1)
+                    torch.testing.assert_close(model(**full).loss, model(**suffix).loss)
                     loss = model(**batch).loss
                 self.assertTrue(torch.isfinite(loss))
                 self.assertIsNone(runner.optimizer)

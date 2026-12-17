@@ -3,6 +3,7 @@
 import argparse
 import importlib.metadata
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -48,6 +49,22 @@ def attach(model):
     return get_peft_model(model, LoraConfig(**LORA))
 
 
+def completion_batch(batch):
+    """Project only the supervised suffix, with its one-token causal shift."""
+    labels = batch["labels"]
+    if len(labels) != 1:
+        return batch
+    positions = (labels[0] != -100).nonzero().flatten()
+    if not len(positions) or positions[0].item() == 0:
+        raise ValueError("缺少监督目标或前文")
+    start = positions[0].item() - 1
+    # The full prompt participates in attention. Only the vocabulary projection
+    # and shifted labels omit positions whose loss was already masked out.
+    batch["labels"] = labels[:, start:].contiguous()
+    batch["logits_to_keep"] = labels.shape[1] - start
+    return batch
+
+
 def trainer(model, tok, data, work, *, cpu=False):
     import torch
     from transformers import DataCollatorForSeq2Seq, Trainer, TrainingArguments
@@ -59,13 +76,19 @@ def trainer(model, tok, data, work, *, cpu=False):
         num_train_epochs=1, gradient_accumulation_steps=8, per_device_train_batch_size=1,
         per_device_eval_batch_size=1, eval_strategy="epoch", prediction_loss_only=True,
         gradient_checkpointing=not cpu, gradient_checkpointing_kwargs={"use_reentrant": False},
-        remove_unused_columns=False, dataloader_pin_memory=not cpu, optim="adamw_torch")
-    collator = DataCollatorForSeq2Seq(tokenizer=tok, label_pad_token_id=-100, padding=True)
+        remove_unused_columns=False, dataloader_pin_memory=not cpu, optim="adamw_torch",
+        logging_steps=10, logging_first_step=True, disable_tqdm=True, logging_nan_inf_filter=False)
+    pad = DataCollatorForSeq2Seq(tokenizer=tok, label_pad_token_id=-100, padding=True)
+
+    def collator(rows):
+        batch = pad(rows)
+        return completion_batch(batch) if model.config.model_type == "qwen3" else batch
+
     return Trainer(model=model, args=args, train_dataset=data["train"], eval_dataset=data["validation"],
                    data_collator=collator, processing_class=tok)
 
 
-def _base(path):
+def quantized(path, *, training=False):
     import torch
     from peft import prepare_model_for_kbit_training
     from transformers import AutoModelForCausalLM, BitsAndBytesConfig
@@ -77,8 +100,12 @@ def _base(path):
         path, local_files_only=True, trust_remote_code=False, use_safetensors=True,
         quantization_config=quant, device_map={"": 0}, dtype=dtype)
     model.config.use_cache = False
-    model = prepare_model_for_kbit_training(model, gradient_checkpointing_kwargs={"use_reentrant": False})
-    return attach(model)
+    return prepare_model_for_kbit_training(model, use_gradient_checkpointing=training,
+                                           gradient_checkpointing_kwargs={"use_reentrant": False})
+
+
+def _base(path):
+    return attach(quantized(path, training=True))
 
 
 def _verify(args, tok):
@@ -98,7 +125,20 @@ def main(argv=None):
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return
     validate_launch(args, state)
-    from transformers import set_seed
+    import torch
+    from transformers import TrainerCallback, set_seed
+
+    class RunProgress(TrainerCallback):
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            for name in ("loss", "grad_norm", "eval_loss"):
+                if name in (logs or {}) and not math.isfinite(float(logs[name])):
+                    raise ValueError("损失或梯度非有限")
+            print(json.dumps(dict(step=state.global_step, total=state.max_steps,
+                                  peak_mib=torch.cuda.max_memory_allocated() // 1048576,
+                                  **{k: v for k, v in (logs or {}).items()
+                                     if k in ("loss", "eval_loss", "grad_norm", "learning_rate")})),
+                  flush=True)
+
     set_seed(42)
     base_files = sorted(p for p in args.model.glob("*") if p.suffix in {".json", ".safetensors"})
     report.update(base={p.name: _digest(p) for p in base_files},
@@ -113,15 +153,31 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(dir=args.out.parent) as folder:
         stage = Path(folder) / "adapter"
         runner = trainer(model, tok, data, Path(folder) / "work")
+        runner.add_callback(RunProgress())
+        trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+        if not trainable or any("lora_" not in n for n, _ in trainable):
+            raise ValueError("可训练参数范围异常")
+        report.update(trainable=sum(p.numel() for _, p in trainable),
+                      settings=dict(seed=runner.args.seed, lr=runner.args.learning_rate,
+                                    epochs=runner.args.num_train_epochs,
+                                    accumulation=runner.args.gradient_accumulation_steps,
+                                    batch=runner.args.per_device_train_batch_size,
+                                    bf16=runner.args.bf16, quantization="NF4-double"))
         # Catch a changed review or withdrawal during model loading.
         fresh, _ = _verify(args, tok)
         if fresh["manifest"] != report["manifest"] or report["tokenizer"] != tokenizer_id(args.model):
             raise ValueError("数据快照或模板已变更")
         result = runner.train()
+        validation = [x["eval_loss"] for x in runner.state.log_history if "eval_loss" in x]
+        if not validation or not math.isfinite(result.training_loss):
+            raise ValueError("缺少完整训练和验证结果")
+        report.update(validation_loss=validation[-1], seconds=result.metrics["train_runtime"],
+                      peak_bytes=torch.cuda.max_memory_allocated(), log=runner.state.log_history)
         model.save_pretrained(stage, safe_serialization=True)
         tok.save_pretrained(stage)
         report.update(training=True, steps=result.global_step, loss=result.training_loss,
-                      adapter=_digest(stage / "adapter_model.safetensors"))
+                      adapter=_digest(stage / "adapter_model.safetensors"),
+                      adapter_config=_digest(stage / "adapter_config.json"))
         (stage / "run.json").write_text(json.dumps(report, indent=2), encoding="utf8")
         stage.rename(args.out)
 
