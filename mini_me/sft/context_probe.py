@@ -61,6 +61,19 @@ def probe_ids(tok, task, condition, options, length):
     return ids
 
 
+def last_logits(model, ids, block=512):
+    """Keep every prefix token in KV cache, limiting attention workspace per call."""
+    import torch
+    cache = None
+    inputs = torch.tensor([ids], device=model.device)
+    for chunk in inputs.split(block, dim=1):
+        output = model(input_ids=chunk, past_key_values=cache, use_cache=True, logits_to_keep=1)
+        cache = output.past_key_values
+    if cache is None or cache.get_seq_length() != len(ids):
+        raise ValueError("长文本检查没有保留完整前文")
+    return output.logits[0, -1].float()
+
+
 def probe(model, tok, length):
     import torch
     choices = [tok.encode(x, add_special_tokens=False) for x in ("A", "B")]
@@ -76,8 +89,7 @@ def probe(model, tok, length):
         pair = []
         for i, condition in enumerate([a, b]):
             ids = probe_ids(tok, task, condition, options, length)
-            scores = model(input_ids=torch.tensor([ids], device=model.device), use_cache=True,
-                           logits_to_keep=1).logits[0, -1].float()
+            scores = last_logits(model, ids)
             delta = (scores[tokens[0]] - scores[tokens[1]]).item()
             pair.append(dict(correct=int(delta < 0) == (i ^ (j % 2)), margin=delta))
         responses.append(pair)

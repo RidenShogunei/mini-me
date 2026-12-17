@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mini_me.sft.compare import chunks, compare, losses, validate
-from mini_me.sft.context_probe import PROBLEMS, probe_ids
+from mini_me.sft.context_probe import PROBLEMS, last_logits, probe_ids
 from mini_me.sft.heldout import (
     Case, cases, describe, distractors, normalized, overlap, summary, validation_metrics,
 )
@@ -151,6 +151,10 @@ class PairTests(unittest.TestCase):
             intermediate_size=64, num_attention_heads=4, num_key_value_heads=2,
             head_dim=8, num_hidden_layers=1, pad_token_id=0, eos_token_id=0)).eval()
         with torch.inference_mode():
+            tokens = [1, 3, 5, 6, 2, 9, 2]
+            expected = model(input_ids=torch.tensor([tokens]), use_cache=False).logits[0, -1]
+            for block in (1, 3, len(tokens)):
+                torch.testing.assert_close(last_logits(model, tokens, block), expected)
             for r in fixture():
                 total, body = losses(model, r.prompt, r.response)
                 for target, nll in ((r.response, total), (r.response[:-1], body)):
