@@ -1,0 +1,16 @@
+#!/bin/sh
+# 本地对比 HEAD，CI 可以传入合并前的基线。只检查 Git 索引。
+set -eu
+
+# 读取本次拟提交的规则，避免被工作区尚未暂存的改动影响。
+rules=$(mktemp)
+trap 'rm -f "$rules"' EXIT
+git show :.gitignore > "$rules"
+blocked=$(git -c core.ignoreCase=true -c core.quotePath=false ls-files \
+    --cached --ignored --exclude-from="$rules")
+if [ -n "$blocked" ]; then
+    printf '%s\n' '提交包含受限文件。请核对暂存区并将个人数据移至仓库外。' "$blocked" >&2
+    exit 1
+fi
+
+git diff --cached --check "$@"
