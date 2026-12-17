@@ -11,21 +11,36 @@ from .sources import inventory, load
 def main():
     parser = argparse.ArgumentParser(description="Mini-Me SFT 数据准备")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("audit", "build"):
+    for name in ("audit", "build", "measure", "preflight"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--wechat", type=Path, help="WeClone 运行目录")
         cmd.add_argument("--chatgpt", type=Path, help="通用清洗快照，只读 ChatGPT 记录")
-        if name == "build":
+        if name in {"build", "preflight"}:
             cmd.add_argument("--review", required=True, type=Path)
+        if name == "build":
             cmd.add_argument("--out", required=True, type=Path)
             cmd.add_argument("--seed", type=int, default=42)
+        if name in {"measure", "preflight"}:
+            cmd.add_argument("--tokenizer", required=True, type=Path)
+            cmd.add_argument("--limit", type=int, default=2048)
+        if name == "preflight":
+            cmd.add_argument("--samples", type=Path, required=True)
     args = parser.parse_args()
     pool = load(args.wechat, args.chatgpt)
     if args.command == "audit":
         report = inventory(pool)
-    else:
+    elif args.command == "build":
         review = json.loads(args.review.read_text("utf-8-sig"))
         report = build(pool, review, args.out, args.seed)
+    else:
+        from .preflight import check, measure, tokenizer, tokenizer_id
+        tok = tokenizer(args.tokenizer)
+        if args.command == "measure":
+            report = measure(pool, tok, args.limit)
+        else:
+            review = json.loads(args.review.read_text("utf-8-sig"))
+            report, _ = check(pool, review, args.samples, tok, args.limit)
+        report.update(tokenizer=tokenizer_id(args.tokenizer))
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

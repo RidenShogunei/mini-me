@@ -36,3 +36,25 @@ python -B -X utf8 -m mini_me.sft build @inputs --review ../private/review.json -
 原始事件、审核事件组、共用消息编号或相同标准化题干形成关联组。先合并关联，再删除完全重复的问答。按组使用固定种子分配，约八成训练、一成验证、一成测试。至少需要三个独立组。比例按组计算，样本数会有偏差。上游未提供完整时间戳，当前支持事件隔离，不能据此声称已通过未来时间段盲测。审核未关联、文字也不相同的跨来源同一事件可能漏检。不同快照要重新核对留出组。
 
 `train.jsonl`、`validation.jsonl` 和 `test.jsonl` 使用 [TRL 对话式 prompt/completion 格式](https://huggingface.co/docs/trl/en/sft_trainer)。每条 completion 只有一个本人回复，连续气泡用换行保留。`index.jsonl` 单独保存来源、组别和摘要，`manifest.json` 记录构造版本、输入和产物校验值。输出目录必须是仓库外的新路径，失败不覆盖已有快照。
+
+## 长度与监督区域
+
+用独立的 Python 3.11 环境安装[分词器依赖](../requirements/preflight.txt)。示例使用 [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B) 的本地 tokenizer.json、tokenizer_config.json 与 config.json。模型仓库修订为 `1cfa9a7208912126459214e8b04321603b3df60c`。预检不读取模型权重。
+
+```powershell
+uv venv --python 3.11 ../private/sft-env
+$py = '../private/sft-env/Scripts/python.exe'
+uv pip install --python $py -r requirements/preflight.txt
+$tok = '../private/Qwen3-4B-tokenizer'
+& $py -B -X utf8 -m mini_me.sft measure @inputs --tokenizer $tok --limit 2048
+& $py -B -X utf8 -m mini_me.sft preflight @inputs --review ../private/review.json --samples ../private/samples-001 --tokenizer $tok --limit 2048
+```
+
+`measure` 仅在内存统计候选长度，不构造标签、不保存正文。`preflight` 从当前审核决定和原始清洗快照重算分区，再逐条校验样本、索引与摘要。审核撤回、内容被改写或文件错配会中止。仅将训练和验证分区返回给训练入口，测试集内容不交给训练器。
+
+[预检实现](../mini_me/sft/preflight.py) 使用 [Transformers 聊天模板](https://huggingface.co/docs/transformers/en/chat_templating)，关闭 Qwen3 思考模式，按完整题干与完整对话的真实 token 边界设置标签。历史本人回答、AI 消息、对方发言、模板空思考段和角色标记全部置为 `-100`。有效标签必须能逐字解码为本人最后一轮回复加一个 EOS。超长样本直接报错，不静默切掉正文。增加长度上限后需重新评估资源，长度通过不能证明显存足够。
+
+```powershell
+$env:MINIME_TOKENIZER = $tok
+& $py -B -X utf8 -m unittest discover -s tests -p test_sft_preflight.py
+```
