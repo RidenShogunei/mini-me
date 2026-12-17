@@ -1,0 +1,6 @@
+# Separate Python 3.11 worker. Install the CUDA build of torch 2.4.0 first.
+torch==2.4.0
+transformers==4.47.1
+tokenizers==0.21.0
+safetensors==0.8.0
+accelerate==1.13.0
