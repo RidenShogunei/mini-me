@@ -11,6 +11,8 @@ from pathlib import Path
 
 from mini_me.clean.pipeline import REPO, _digest
 from .preflight import check, tokenizer, tokenizer_id
+from .recipe import resample
+from .samples import digest, plan
 from .sources import load
 
 LORA = dict(r=8, lora_alpha=16, lora_dropout=0.05, bias="none",
@@ -23,6 +25,8 @@ def settings(argv=None):
         p.add_argument("--" + name, type=Path, required=name not in {"wechat", "chatgpt"})
     p.add_argument("--history", type=Path, action="append", default=[])
     p.add_argument("--limit", type=int, default=2048)
+    p.add_argument("--judgment-percent", type=int, help="只对训练分区重新抽样，默认沿用原样本")
+    p.add_argument("--learning-rate", type=float, default=1e-4)
     p.add_argument("--execute", action="store_true", help="显式启动一次训练")
     return p.parse_args(argv)
 
@@ -65,14 +69,14 @@ def completion_batch(batch):
     return batch
 
 
-def trainer(model, tok, data, work, *, cpu=False):
+def trainer(model, tok, data, work, *, cpu=False, learning_rate=1e-4):
     import torch
     from transformers import DataCollatorForSeq2Seq, Trainer, TrainingArguments
 
     bf16 = not cpu and torch.cuda.is_bf16_supported()
     args = TrainingArguments(
         output_dir=str(work), report_to="none", push_to_hub=False, save_strategy="no",
-        use_cpu=cpu, bf16=bf16, fp16=not cpu and not bf16, seed=42, learning_rate=1e-4,
+        use_cpu=cpu, bf16=bf16, fp16=not cpu and not bf16, seed=42, learning_rate=learning_rate,
         num_train_epochs=1, gradient_accumulation_steps=8, per_device_train_batch_size=1,
         per_device_eval_batch_size=1, eval_strategy="epoch", prediction_loss_only=True,
         gradient_checkpointing=not cpu, gradient_checkpointing_kwargs={"use_reentrant": False},
@@ -111,11 +115,22 @@ def _base(path):
 def _verify(args, tok):
     pool = load(args.wechat, args.chatgpt, args.history)
     policy = json.loads(args.review.read_text("utf-8-sig"))
-    return check(pool, policy, args.samples, tok, args.limit)
+    report, data = check(pool, policy, args.samples, tok, args.limit)
+    if args.judgment_percent is not None:
+        manifest = json.loads((args.samples / "manifest.json").read_text("utf8"))
+        if digest(manifest) != report["manifest"]:
+            raise ValueError("配比预检期间快照发生变化")
+        rows, _ = plan(pool, policy, manifest["seed"])
+        train = [r for split, _, r in rows if split == "train"]
+        data, report["recipe"] = resample(data, train, args.judgment_percent)
+    report["learning_rate"] = args.learning_rate
+    return report, data
 
 
 def main(argv=None):
     args = settings(argv)
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
+        raise ValueError("学习率应为有限正数")
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false")
     tok = tokenizer(args.model)
     report, data = _verify(args, tok)
@@ -152,7 +167,7 @@ def main(argv=None):
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out.parent) as folder:
         stage = Path(folder) / "adapter"
-        runner = trainer(model, tok, data, Path(folder) / "work")
+        runner = trainer(model, tok, data, Path(folder) / "work", learning_rate=args.learning_rate)
         runner.add_callback(RunProgress())
         trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
         if not trainable or any("lora_" not in n for n, _ in trainable):
@@ -165,7 +180,8 @@ def main(argv=None):
                                     bf16=runner.args.bf16, quantization="NF4-double"))
         # Catch a changed review or withdrawal during model loading.
         fresh, _ = _verify(args, tok)
-        if fresh["manifest"] != report["manifest"] or report["tokenizer"] != tokenizer_id(args.model):
+        if (fresh["manifest"] != report["manifest"] or report["tokenizer"] != tokenizer_id(args.model)
+                or fresh.get("recipe") != report.get("recipe")):
             raise ValueError("数据快照或模板已变更")
         result = runner.train()
         validation = [x["eval_loss"] for x in runner.state.log_history if "eval_loss" in x]
