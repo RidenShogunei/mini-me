@@ -32,6 +32,8 @@ class Candidate:
     issue: str | None = None
     gap_minutes: int | None = None
     flags: tuple[str, ...] = ()
+    privacy_tier: str | None = None
+    privacy_tags: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:

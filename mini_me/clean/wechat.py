@@ -71,7 +71,7 @@ def _turns(messages, merge_minutes):
         yield event, start, prior, tuple(turn)
 
 
-def _text_rows(raw, merge_minutes, reply_minutes):
+def _text_rows(raw, merge_minutes, reply_minutes, privacy):
     chat = fingerprint("wechat", sha256(raw).hexdigest())
 
     def problem(reason):
@@ -124,17 +124,18 @@ def _text_rows(raw, merge_minutes, reply_minutes):
                 issue = "missing_context"
             elif gap > reply_minutes:
                 issue = "reply_window"
-            elif len(peer) > 1 and any(peer in m.text for m in previous + turn):
+            elif privacy is None and len(peer) > 1 and any(peer in m.text for m in previous + turn):
                 issue = "contact_in_text"
-            yield Candidate("wechat", chat, fingerprint(chat, str(group)), "text_export",
+            row = Candidate("wechat", chat, fingerprint(chat, str(group)), "text_export",
                             previous, turn, issue, gap)
+            yield privacy.apply(row, peer) if privacy else row
         previous = turn if turn[0].role == "peer" else ()
         end = last
     if not found:
         yield problem("no_reply")
 
 
-def _paired(lines, reply_minutes):
+def _paired(lines, reply_minutes, privacy):
     """The upstream exporter identified speakers. Original per-bubble times are unavailable."""
     for line_no, raw in enumerate(lines, 1):
         try:
@@ -163,19 +164,20 @@ def _paired(lines, reply_minutes):
             issue = "message_order"
         elif gap > reply_minutes:
             issue = "reply_window"
-        yield Candidate("wechat", chat, event, "paired", context, target, issue, gap,
-                        ("upstream_pairing",))
+        candidate = Candidate("wechat", chat, event, "paired", context, target, issue, gap,
+                              ("upstream_pairing",))
+        yield privacy.apply(candidate) if privacy else candidate
 
 
-def read_wechat(path: Path, merge_minutes=2, reply_minutes=5):
+def read_wechat(path: Path, merge_minutes=2, reply_minutes=5, *, privacy=None):
     if merge_minutes < 0 or reply_minutes < 0:
         raise ValueError("时间窗口不能为负数")
     if path.suffix.lower() == ".txt":
-        yield from _text_rows(path.read_bytes(), merge_minutes, reply_minutes)
+        yield from _text_rows(path.read_bytes(), merge_minutes, reply_minutes, privacy)
         return
     if path.suffix.lower() == ".jsonl":
         with path.open("rb") as lines:
-            yield from _paired(lines, reply_minutes)
+            yield from _paired(lines, reply_minutes, privacy)
         return
     with zipfile.ZipFile(path) as archive:
         members = [m for m in archive.infolist() if not m.is_dir()]
@@ -183,8 +185,8 @@ def read_wechat(path: Path, merge_minutes=2, reply_minutes=5):
             if archive.namelist().count("candidates.jsonl") != 1:
                 raise ValueError("候选包有多个同名入口")
             with archive.open("candidates.jsonl") as lines:
-                yield from _paired(lines, reply_minutes)
+                yield from _paired(lines, reply_minutes, privacy)
             return
         for member in members:
             if member.filename.lower().endswith(".txt"):
-                yield from _text_rows(archive.read(member), merge_minutes, reply_minutes)
+                yield from _text_rows(archive.read(member), merge_minutes, reply_minutes, privacy)

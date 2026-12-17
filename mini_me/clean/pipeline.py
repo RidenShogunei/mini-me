@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import Candidate, fingerprint
 from .chatgpt import read_chatgpt
+from .privacy import WeChatPrivacy
 from .wechat import read_wechat
 
 REPO = Path(__file__).resolve().parents[2]
@@ -60,7 +61,8 @@ def decide(row: Candidate, seen, judge=None, accept_score=2, *, privacy_counts=N
     # Check across bubbles too, in case a number or link spans several messages.
     boundary = len(row.context)
     sides = ["".join(parts[:boundary]), "".join(parts[boundary:])]
-    hits = _privacy_hits(sides)
+    tiered = row.source == "wechat" and row.privacy_tier in ("B", "C")
+    hits = set() if tiered else _privacy_hits(sides)
     if hits:
         if privacy_counts is not None:
             privacy_counts.update(sorted(hits))
@@ -98,10 +100,13 @@ def _process(inputs, work, settings, judge):
     counts = Counter(review=0, quarantine=0, exclude=0)
     sources = defaultdict(Counter)
     reasons, origins, privacy, seen = Counter(), Counter(), Counter(), set()
+    policy = WeChatPrivacy() if settings["wechat_privacy"] == "tiered" else None
+    tiers = Counter()
     with ((work / "audit.jsonl").open("w", encoding="utf8", newline="\n") as audit,
           (work / "review.jsonl").open("w", encoding="utf8", newline="\n") as review):
         for source_no, (kind, path) in enumerate(inputs, 1):
-            rows = (read_wechat(path, settings["merge_minutes"], settings["reply_minutes"])
+            rows = (read_wechat(path, settings["merge_minutes"], settings["reply_minutes"],
+                                privacy=policy)
                     if kind == "wechat" else read_chatgpt(path, settings["history"]))
             row_no = 0
             for row_no, row in enumerate(rows, 1):
@@ -111,8 +116,11 @@ def _process(inputs, work, settings, judge):
                 sources[kind][status] += 1
                 origins[row.origin] += 1
                 reasons[reason] += 1
+                if row.privacy_tier:
+                    tiers[row.privacy_tier] += 1
                 entry = dict(id=row.key, source=kind, input=source_no, ordinal=row_no,
-                             origin=row.origin, disposition=status, reason=reason, score=score)
+                             origin=row.origin, disposition=status, reason=reason, score=score,
+                             privacy_tier=row.privacy_tier)
                 _line(audit, entry)
                 if status == "review":
                     _line(review, dict(id=row.key, source=kind, conversation_id=row.chat,
@@ -120,14 +128,17 @@ def _process(inputs, work, settings, judge):
                                        context=[asdict(m) for m in row.context],
                                        target=[asdict(m) for m in row.target],
                                        reply_gap_min=row.gap_minutes, flags=row.flags,
+                                       privacy_tier=row.privacy_tier, privacy_tags=row.privacy_tags,
                                        status="pending_review", score=score))
             if not row_no:
                 raise ValueError(f"输入 {source_no} 没有可识别记录")
     return dict(total=sum(counts.values()), counts=dict(counts), sources=dict(sources),
-                reasons=dict(reasons), origins=dict(origins), privacy_hits=dict(privacy))
+                reasons=dict(reasons), origins=dict(origins), privacy_hits=dict(privacy),
+                wechat_privacy=dict(tiers))
 
 
-def run(inputs, out, *, merge_minutes=2, reply_minutes=5, history=6, judge=None, accept_score=2):
+def run(inputs, out, *, merge_minutes=2, reply_minutes=5, history=6, judge=None, accept_score=2,
+        wechat_privacy="tiered"):
     """One immutable output directory per snapshot, with a safe repeat path."""
     out = Path(out).resolve()
     if out.is_relative_to(REPO):
@@ -136,12 +147,15 @@ def run(inputs, out, *, merge_minutes=2, reply_minutes=5, history=6, judge=None,
         raise ValueError("请指定微信或 ChatGPT 数据源")
     if min(merge_minutes, reply_minutes) < 0 or history < 1 or not 1 <= accept_score <= 5:
         raise ValueError("无效的时间窗口、历史长度或评分阈值")
+    if wechat_privacy not in ("tiered", "strict"):
+        raise ValueError("微信隐私策略必须为 tiered 或 strict")
     settings = dict(merge_minutes=merge_minutes, reply_minutes=reply_minutes, history=history,
+                    wechat_privacy=wechat_privacy,
                     scorer=judge.version if judge is not None else "off", accept_score=accept_score)
     inputs = [(kind, Path(p).resolve()) for kind, p in inputs]
     versions = [dict(source=kind, sha256=_digest(p)) for kind, p in inputs]
     implementation = fingerprint(*(_digest(p) for p in sorted(Path(__file__).parent.glob("*.py"))))
-    spec = dict(schema="mini-me.clean.v1", implementation=implementation, inputs=versions,
+    spec = dict(schema="mini-me.clean.v2", implementation=implementation, inputs=versions,
                 settings=settings)
     products = ("audit.jsonl", "review.jsonl")
     if out.exists():

@@ -79,8 +79,8 @@ class RunTests(unittest.TestCase):
                 for t in ("嗯", "嗯", "test@example.invalid")]
         self.source.write_text("".join(json.dumps(r)+"\n" for r in rows)+"broken\n", encoding="utf8")
 
-    def test_accounting_and_privacy(self):
-        report = run(self.inputs, self.out)
+    def test_strict_replay_accounting_and_privacy(self):
+        report = run(self.inputs, self.out, wechat_privacy="strict")
         self.assertEqual(report["counts"], {"review": 1, "quarantine": 2, "exclude": 1})
         self.assertEqual(report["privacy_hits"], {"target.contact_pattern": 1})
         data = "".join(p.read_text("utf8") for p in self.out.iterdir())
