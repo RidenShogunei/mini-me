@@ -82,8 +82,12 @@ class WeChatTests(unittest.TestCase):
                    context=[dict(id=1, text="带书吗")], target=[dict(id=2, text="好")])
         with zipfile.ZipFile(z, "w") as out:
             out.writestr("candidates.jsonl", "\n".join(json.dumps(r) for r in (
-                row, dict(row, target=[dict(id=9, text="错接")]), dict(row, reply_gap_min=9))))
-        a, b, c = read_wechat(z)
+                row, dict(row, target=[dict(id=9, text="错接")]), dict(row, reply_gap_min=9),
+                dict(row, target=[dict(id=2, text="代答", role="peer")]),
+                dict(row, context=[dict(id=1, text="重复本人发言", role="self")]))))
+        a, b, c, d, e = read_wechat(z)
         self.assertIsNone(a.issue)
         self.assertEqual(b.issue, "message_order")
         self.assertEqual(c.issue, "reply_window")
+        self.assertEqual(d.issue, "invalid_role")
+        self.assertEqual(e.issue, "invalid_role")

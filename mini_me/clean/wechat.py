@@ -13,7 +13,7 @@ HEADER = re.compile(r"^(私聊|群聊|功能)\s*·\s*(\d+)\s*条\s*·")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SPEAKER = re.compile(r"^(.*?) {2,}(\d{2}:\d{2})\s*$")
 INLINE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\]\s*(.*?)：(.*)$")
-SYSTEM = {"系统", "系统消息", "系统通知", "微信团队", "未知", "未知用户", "system"}
+SYSTEM = {"系统", "系统消息", "系统通知", "服务通知", "微信团队", "未知", "未知用户", "system"}
 MEDIA = re.compile(r"^\[(?:图片|语音|视频|文件|动画表情|链接|名片|位置|红包|转账|表情包).*?\]$")
 
 
@@ -145,8 +145,8 @@ def _paired(lines, reply_minutes):
             chat = fingerprint("wechat", row["conversation_id"])
             event = fingerprint(chat, row["event_id"])
             gap = row["reply_gap_min"]
-            context = tuple(Message(m["id"], "peer", m["text"]) for m in row["context"])
-            target = tuple(Message(m["id"], "self", m["text"]) for m in row["target"])
+            context = tuple(Message(m["id"], m.get("role", "peer"), m["text"]) for m in row["context"])
+            target = tuple(Message(m["id"], m.get("role", "self"), m["text"]) for m in row["target"])
             if not context or not target or type(gap) is not int or gap < 0:
                 raise ValueError
             items = context + target
@@ -157,7 +157,9 @@ def _paired(lines, reply_minutes):
             yield Candidate("wechat", key, key, "paired", issue="invalid_pair")
             continue
         issue = None
-        if any(a.id + 1 != b.id for a, b in zip(items, items[1:])):
+        if any(m.role != "peer" for m in context) or any(m.role != "self" for m in target):
+            issue = "invalid_role"
+        elif any(a.id + 1 != b.id for a, b in zip(items, items[1:])):
             issue = "message_order"
         elif gap > reply_minutes:
             issue = "reply_window"
