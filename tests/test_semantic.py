@@ -3,10 +3,29 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mini_me.semantic.prepare import read_private, genuine_pairs, eligible
+from mini_me.clean.privacy import WeChatPrivacy
+from mini_me.semantic.prepare import read_private, genuine_pairs, eligible, _joined_privacy, _Trace
 
 
 class PrepareTests(unittest.TestCase):
+    def test_recheck_identifiers_and_credentials_across_bubbles(self):
+        def traced(*bubbles):
+            group = _Trace("\n".join(bubbles))
+            group.ids = list(range(len(bubbles)))
+            group.bubbles = bubbles
+            return group
+
+        def check(*pieces):
+            return _joined_privacy(WeChatPrivacy(), "s", "e", traced("发给我"), traced(*pieces))
+
+        masked = check("编号 4321", "5678", "知道了")
+        self.assertEqual(masked.privacy_tier, "B")
+        self.assertNotIn("4321", masked.target[0].text)
+        self.assertNotIn("5678", masked.target[1].text)
+        self.assertEqual(masked.target[2].text, "知道了")
+        self.assertEqual(check("验证码", "1 2 3 4").privacy_tier, "A")
+        self.assertEqual(check("先试两次", "不行就换").privacy_tier, "C")
+
     def test_no_target_leak_and_no_future_context(self):
         messages = [("user", "<begin_chat>你应该说：开场</begin_chat>"), ("assistant", "开场"),
                     ("user", "开始了？"), ("assistant", "还没"),

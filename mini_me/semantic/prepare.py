@@ -8,9 +8,9 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 
-from mini_me.clean import fingerprint
+from mini_me.clean import Candidate, Message, fingerprint
 from mini_me.clean.pipeline import REPO, _digest
-from mini_me.clean.privacy import CREDENTIAL, PROMPT, ANSWER, WeChatPrivacy
+from mini_me.clean.privacy import CREDENTIAL, WeChatPrivacy
 from mini_me.clean.wechat import HEADER, SYSTEM, MEDIA, _parse
 
 
@@ -182,6 +182,14 @@ class _Trace(str):
     """Preserve source bubble IDs through WeClone's unmodified message matcher."""
 
 
+def _joined_privacy(policy, chat, event, q, a):
+    def messages(group, role):
+        return tuple(Message(i, role, text) for i, text in zip(group.ids, group.bubbles, strict=True))
+
+    pair = Candidate("wechat", chat, event, "text_export", messages(q, "peer"), messages(a, "self"))
+    return policy.apply(pair)
+
+
 def _trace_groups(groups, original, counts):
     from weclone.data.models import CutMessage
     from weclone.data.models import ChatMessage
@@ -286,12 +294,17 @@ def prepare(proc, paths, out, progress):
                         if last != q.ids[0] - 1:
                             history = []
                         last = a.ids[-1]
-                        sides = [_normalized(s).replace("\n", "") for s in (q, a)]
-                        if (any(CREDENTIAL.search(s) for s in sides)
-                                or (PROMPT.search(sides[0]) and ANSWER.fullmatch(sides[1]))):
+                        checked = _joined_privacy(policy, chat, event, q, a)
+                        if checked.issue or checked.privacy_tier == "A":
                             counts["sensitive_pairs"] += 1
                             history = []
                             continue
+                        if checked.privacy_tier == "B":
+                            counts["redacted_after_merge"] += 1
+                        context = [m.text for m in checked.context]
+                        target = [m.text for m in checked.target]
+                        turns = ["\n".join(x) for x in (context, target)]
+                        sides = [_normalized(s).replace("\n", "") for s in turns]
                         if any(not re.search(r"\w", re.sub(r"\[[^\]]+\]", "", s)) for s in sides):
                             counts["unusable_pairs"] += 1
                             history = []
@@ -300,14 +313,14 @@ def prepare(proc, paths, out, progress):
                         if token not in seen:
                             seen.add(token)
                             counts["submitted"] += 1
-                            tier = "B" if changed.intersection(q.ids + a.ids) else "C"
+                            tier = "B" if changed.intersection(q.ids + a.ids) else checked.privacy_tier
                             row = dict(id=len(seen), chat=chat, event=event, context_ids=q.ids,
-                                       target_ids=a.ids, context=q.bubbles, target=a.bubbles,
+                                       target_ids=a.ids, context=context, target=target,
                                        history=history[-2:], tier=tier)
                             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
                         else:
                             counts["duplicates"] += 1
-                        history.append([str(q), str(a)])
+                        history.append(turns)
                 if index % 8 == 0 or index == len(chats):
                     progress("match", index, len(chats), dict(counts))
         if hashes != [_digest(p) for p in paths] or not counts["submitted"]:
