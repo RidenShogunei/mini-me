@@ -37,7 +37,7 @@ def main():
     parser.add_argument("--wechat", type=Path, action="append", required=True, help="原始 ZIP 或 TXT，可重复")
     parser.add_argument("--model", type=Path, required=True, help="本地 Qwen2.5 Instruct 模型目录")
     parser.add_argument("--gpu-python", type=Path, required=True, help="带 CUDA 推理依赖的解释器")
-    parser.add_argument("--stage", choices=["prepare", "score", "all"], default="all")
+    parser.add_argument("--stage", choices=["prepare", "score", "focus", "all"], default="all")
     args = parser.parse_args()
     source = args.source.resolve(strict=True)
     out = args.out.resolve()
@@ -58,9 +58,12 @@ def main():
             or _digest(prepared / "pairs.jsonl") != meta["sha256"]):
         raise ValueError("输入快照不符")
     progress("prepared", meta["counts"])
-    if args.stage != "prepare":
+    if args.stage in ("score", "all"):
         run(proc, out, args.gpu_python.resolve(strict=True), args.model.resolve(strict=True),
             progress, quality_only=args.stage == "score")
+    if args.stage in ("focus", "all"):
+        from .evidence import focus
+        focus(out, args.gpu_python.resolve(strict=True), args.model.resolve(strict=True), progress)
 
 
 if __name__ == "__main__":
