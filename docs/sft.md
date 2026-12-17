@@ -58,3 +58,26 @@ $tok = '../private/Qwen3-4B-tokenizer'
 $env:MINIME_TOKENIZER = $tok
 & $py -B -X utf8 -m unittest discover -s tests -p test_sft_preflight.py
 ```
+
+## 独立适配器入口
+
+[训练入口](../mini_me/sft/adapter.py)使用 Transformers Trainer 和 [PEFT 的 QLoRA 方法](https://huggingface.co/docs/peft/en/developer_guides/quantization)。在独立环境中先安装适用于本机的 CUDA 版 PyTorch，再安装 [SFT 依赖](../requirements/sft.txt)。以下是 Windows 和 CUDA 12.6 的配置示例。所有测试只使用合成消息。
+
+```powershell
+uv pip install --python $py torch==2.7.1 --index-url https://download.pytorch.org/whl/cu126
+uv pip install --python $py -r requirements/sft.txt
+$env:MINIME_TOKENIZER = $tok
+$env:MINIME_SFT_SMOKE = '1'
+$env:MINIME_QLORA_SMOKE = '1'
+& $py -B -X utf8 -m unittest discover -s tests -p 'test_sft*.py'
+```
+
+最后一项测试在临时目录内生成单层随机 Qwen3 的 safetensors，量化并挂载 LoRA，使用无梯度前向传播检查损失，再比对全部参数。CPU 测试验证合成快照和标签补齐。没有 CUDA 时只设置前两个变量。两项测试都阻止调用训练方法。微型模型的内存用量不能推算真实 4B 基座的显存峰值。
+
+以下命令仅查看预检结果与设备信息。将 `--model` 指向包含相同分词器的本地基座目录。只有分词器文件也可预览，资源报告会显示没有权重。
+
+```powershell
+& $py -B -X utf8 -m mini_me.sft.adapter @inputs --review ../private/review.json --samples ../private/samples-001 --model $tok --out ../private/adapter-001
+```
+
+仅在另行明确要求训练后，才给这个独立入口添加 `--execute` 并指定本地完整基座。启动前重新校验来源、审核决定、数据分区和监督区域。预设为 NF4 双重量化、全线性层 LoRA、秩 8、alpha 16、dropout 0.05、学习率 0.0001、单卡批量 1、梯度累积 8、1 个 epoch。这是起始配置，尚未用个人数据调参。模型不自动上传，不加载测试集参与优化，不替换已有适配器。训练完成后仅发布本地适配器、分词器和运行记录。
