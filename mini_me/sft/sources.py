@@ -97,6 +97,36 @@ def _read_chatgpt(path, pool):
                      tuple(prompt), target[0]["text"], "conversation", "review")
 
 
+def _read_history(path, pool):
+    """Only the last real AI reply and the person's complete, supported response."""
+    report = json.loads((path / "report.json").read_text("utf8"))
+    source = report["source"]
+    if source not in ("chatgpt", "codex") or source in pool.sources:
+        raise ValueError("未知或重复的历史来源")
+    rows = read_checked(path / "assessment.jsonl", report["sha256"])
+    if (report["training"] is not False or len(rows) != report["submitted"]
+            or len({r["id"] for r in rows}) != len(rows)
+            or sum(r["disposition"] == "supported" for r in rows) != report["priority"]):
+        raise ValueError("历史评分快照不完整")
+    pool.sources[source] = report["sha256"]
+    for r in rows:
+        if r["source"] != source or r["training_approved"] is not False:
+            raise ValueError("历史消息归属或状态异常")
+        if r["disposition"] != "supported":
+            pool.skipped[source + ".not_supported"] += 1
+            continue
+        if r["origin"] != "reply" or r["flags"] or r["position"] != 0 or r["ordinal"] < 1:
+            pool.skipped[source + ".context_or_flags"] += 1
+            continue
+        if (not r["thread"] or not r["turn"] or not r["id"]
+                or len(r["windows"]) != 1 or r["windows"][0]["start"] != 0
+                or r["windows"][0]["end"] != len(r["target"])):
+            raise ValueError("原话窗口、会话或回合标识异常")
+        ref = source + ":" + r["id"]
+        yield Record(ref, source + ":" + r["thread"], (ref, source + ":turn:" + r["turn"]),
+                     (("user", r["context"]),), r["target"], "judgment", "review")
+
+
 def _validate(row):
     parts = [t for _, t in row.prompt] + [row.answer]
     if not all(isinstance(t, str) and t.strip() for t in parts):
@@ -111,11 +141,13 @@ def _validate(row):
     return ""
 
 
-def load(wechat=None, chatgpt=None):
-    if not (wechat or chatgpt):
+def load(wechat=None, chatgpt=None, history=()):
+    if not (wechat or chatgpt or history):
         raise ValueError("需要至少一个清洗快照")
     pool = Pool({}, {}, Counter())
-    for folder, reader in [(wechat, _read_wechat), (chatgpt, _read_chatgpt)]:
+    inputs = [(wechat, _read_wechat), (chatgpt, _read_chatgpt)]
+    inputs.extend((folder, _read_history) for folder in history)
+    for folder, reader in inputs:
         if folder:
             for row in reader(Path(folder), pool):
                 if row.ref in pool.records:

@@ -15,6 +15,8 @@ def main():
         cmd = sub.add_parser(name)
         cmd.add_argument("--wechat", type=Path, help="WeClone 运行目录")
         cmd.add_argument("--chatgpt", type=Path, help="通用清洗快照，只读 ChatGPT 记录")
+        cmd.add_argument("--history", type=Path, action="append", default=[],
+                         help="一份 ChatGPT 或 Codex 历史语义评分目录，可重复指定")
         if name in {"build", "preflight"}:
             cmd.add_argument("--review", required=True, type=Path)
         if name == "build":
@@ -26,7 +28,7 @@ def main():
         if name == "preflight":
             cmd.add_argument("--samples", type=Path, required=True)
     args = parser.parse_args()
-    pool = load(args.wechat, args.chatgpt)
+    pool = load(args.wechat, args.chatgpt, args.history)
     if args.command == "audit":
         report = inventory(pool)
     elif args.command == "build":

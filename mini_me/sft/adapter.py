@@ -20,6 +20,7 @@ def settings(argv=None):
     p = argparse.ArgumentParser(description="本地 Qwen3 QLoRA 入口，默认仅预检")
     for name in ("wechat", "chatgpt", "samples", "review", "model", "out"):
         p.add_argument("--" + name, type=Path, required=name not in {"wechat", "chatgpt"})
+    p.add_argument("--history", type=Path, action="append", default=[])
     p.add_argument("--limit", type=int, default=2048)
     p.add_argument("--execute", action="store_true", help="显式启动一次训练")
     return p.parse_args(argv)
@@ -81,7 +82,7 @@ def _base(path):
 
 
 def _verify(args, tok):
-    pool = load(args.wechat, args.chatgpt)
+    pool = load(args.wechat, args.chatgpt, args.history)
     policy = json.loads(args.review.read_text("utf-8-sig"))
     return check(pool, policy, args.samples, tok, args.limit)
 
