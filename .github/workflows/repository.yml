@@ -25,3 +25,5 @@ jobs:
             BASE=$(git hash-object -t tree --stdin </dev/null)
           fi
           git -c core.hooksPath=.githooks hook run pre-commit -- "$BASE"
+      - name: Test dialogue cleaning with synthetic conversations
+        run: python3 -B -m unittest discover -s tests -v
