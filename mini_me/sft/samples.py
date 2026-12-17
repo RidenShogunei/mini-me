@@ -85,12 +85,16 @@ def example(row):
 
 
 def plan(pool, review, seed):
+    if review.get("seed", seed) != seed:
+        raise ValueError("分区种子与审核清单不符")
     selected = decisions(pool, review)
     rows = [pool.records[ref] for ref in sorted(selected)]
     return list(_partition(rows, selected, seed)), len(rows)
 
 
-def build(pool, review, out, seed=42):
+def build(pool, review, out, seed=None):
+    if seed is None:
+        seed = review.get("seed", 42)
     out = Path(out).resolve()
     if out.is_relative_to(REPO) or out.exists():
         raise FileExistsError("仅允许新的仓库外输出目录")

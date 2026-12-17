@@ -2,6 +2,24 @@
 
 [样本构造入口](../mini_me/sft/samples.py)消费微信语义筛选结果和 ChatGPT 原话清洗快照。外部数据均为本地明文，包括 token 序列。原文、审阅清单、样本、测试答案及权重都留在仓库外。
 
+## 批量构造首版混合数据
+
+使用 [批量准入与配比](../mini_me/sft/curate.py) 对接 WeClone、ChatGPT 和 Codex。对一般的导入或已有审核清单，仍可使用下方的通用构造方式。只在已经获准用这些来源构造本地数据集时运行批量入口。它会生成单独的构造审核清单，不会修改原始授权字段或执行训练。
+
+```powershell
+$inputs = @('--wechat','../private/weclone-run','--history','../private/gpt/results','--history','../private/codex/results')
+$data = '../private/mixed-v1'
+python -B -X utf8 -m mini_me.sft.curate @inputs --staging ../private/history --out $data
+& $py -B -X utf8 -m mini_me.sft preflight @inputs --review "$data/review.json" --samples "$data/samples" --tokenizer $tok --limit 2048
+```
+
+`$py` 和 `$tok` 使用下文的离线环境与分词器。`--staging` 指向[历史对话分片](history.md)目录。每份历史评分目录旁保留 `prepared` 或 `masked-评分目录名`，用于核对脱敏前后的来源和消息顺序。同一来源只能指定一次。请勿再叠加旧的 ChatGPT 摘选文件。
+
+- [来源校验](../mini_me/sft/evidence.py)核对清洗前后记录与摘要。微信判断需有本人证据，风格需为已通过的日常表达。历史发言需三次判断支持，具有完整的上一轮 AI 回复且无附件等附加标记。排除待学习答案中的脱敏占位符、复述、疑似标识符、模板标记和明显的引用片段。
+- [去重与关联](../mini_me/sft/overlap.py)只标准化比较副本。相同回答只留一份，优先保留判断样本。长度至少 12、含至少 6 个不同连续三字符片段的文本，用片段集合的 Dice 相似度查近重复，阈值 0.90。重复问题、引用较长答案的输入、同一会话及其分支一并分组。不同措辞转述同一件事仍可能漏检。
+- 按条数以判断 60%、风格 40% 为目标。保留合格的判断样本，风格按答复长度分层，在层内优先保留高分项，不重复抽样。按来源和类别的数量在固定种子范围内选择接近 8∶1∶1 的整组划分，分区前不使用任何模型评测结果。
+- `review.json` 中的 `approved` 表示本次自动核验通过，范围为构造和预检。样本文件仅含对话。来源、类别与分组保存在审核清单及独立索引中。重建须沿用清单中的种子。实际训练仍需独立指令。
+
 ## 样本构造
 
 用 Python 3.11 以上版本在项目根目录运行。路径为示例。可以只传一种数据源。先查清洗文件的摘要、可审核数量和暂缓原因。此命令不导出样本。

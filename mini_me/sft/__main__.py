@@ -21,7 +21,7 @@ def main():
             cmd.add_argument("--review", required=True, type=Path)
         if name == "build":
             cmd.add_argument("--out", required=True, type=Path)
-            cmd.add_argument("--seed", type=int, default=42)
+            cmd.add_argument("--seed", type=int, help="默认使用审核清单的种子，缺省为 42")
         if name in {"measure", "preflight"}:
             cmd.add_argument("--tokenizer", required=True, type=Path)
             cmd.add_argument("--limit", type=int, default=2048)
