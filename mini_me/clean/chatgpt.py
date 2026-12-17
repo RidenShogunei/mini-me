@@ -19,7 +19,9 @@ def _branch(conversation):
             raise ValueError
         visited.add(cursor)
         node = nodes[cursor]
-        path.append(node["message"])
+        if not isinstance(cursor, str) or not cursor:
+            raise ValueError
+        path.append((cursor, node["message"]))
         cursor = node["parent"]
     return reversed(path)
 
@@ -51,20 +53,25 @@ def _conversation(data, index, history):
         path = _branch(data)
         key = data.get("conversation_id") or data.get("id") or data["current_node"]
         chat = fingerprint("chatgpt", key)
+        selected = data.get("mini_me_current_only", False)
+        if type(selected) is not bool:
+            raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):
         chat = fingerprint("invalid_chat", str(index))
         yield Candidate("chatgpt", chat, chat, "conversation", issue="invalid_branch")
         return
     prior = deque(maxlen=history)
     found = False
-    for seq, raw in enumerate(path, 1):
+    for node_id, raw in path:
+        # The same turn can appear at different offsets in two excerpts.
+        seq = fingerprint(chat, node_id)
         author = raw.get("author") if isinstance(raw, dict) else None
         role = author.get("role") if isinstance(author, dict) else None
         text = _text(raw) if role in ("user", "assistant") else None
-        if role == "user":
+        if role == "user" and (not selected or node_id == data["current_node"]):
             found = True
             target = Message(seq, "self", text or "")
-            flags = []
+            flags = ["selected_history"] if selected else []
             issue = None
             if not text:
                 issue = "incomplete_message"
@@ -83,7 +90,8 @@ def _conversation(data, index, history):
             # Do not connect a target to the wrong prompt across unsupported inputs.
             prior.clear()
     if not found:
-        yield Candidate("chatgpt", chat, chat, "conversation", issue="no_reply")
+        issue = "missing_selected_user" if selected else "no_reply"
+        yield Candidate("chatgpt", chat, chat, "conversation", issue=issue)
 
 
 def _summaries(lines):

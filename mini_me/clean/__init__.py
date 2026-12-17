@@ -16,7 +16,7 @@ def fingerprint(*parts: str) -> str:
 
 @dataclass(frozen=True)
 class Message:
-    id: int
+    id: int | str
     role: str
     text: str
 

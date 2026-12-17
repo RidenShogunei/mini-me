@@ -14,10 +14,10 @@ def node(role, text, parent=None):
 
 
 class ChatGPTTests(unittest.TestCase):
-    def read(self, nodes, current, history=6):
+    def read(self, nodes, current, history=6, **options):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "conversations.json"
-            p.write_text(json.dumps([dict(id="example", mapping=nodes, current_node=current)]))
+            p.write_text(json.dumps([dict(id="example", mapping=nodes, current_node=current, **options)]))
             return list(read_chatgpt(p, history))
 
     def test_only_user_targets_in_selected_branch_no_future(self):
@@ -36,6 +36,21 @@ class ChatGPTTests(unittest.TestCase):
         self.assertNotIn("未来才有的结果", str(last))
         self.assertNotIn("另一条分支", str(last))
         self.assertEqual(first.event, last.event)
+
+    def test_selected_history_only_counts_the_requested_reply(self):
+        data = {"a": node("assistant", "先试试租借再决定吧"),
+                "b": node("user", "还有别的选择吗", "a"),
+                "c": node("assistant", "可以晚点买", "b"),
+                "d": node("user", "那先试试租借再决定", "c")}
+        selected, = self.read(data, "d", mini_me_current_only=True)
+        self.assertEqual(len(selected.context), 3)
+        self.assertIn("selected_history", selected.flags)
+        self.assertIn("prior_ai_overlap", selected.flags)
+        self.assertEqual(self.read(data, "d")[-1].key, selected.key)
+        shorter = {"c": node("assistant", "可以晚点买"), "d": data["d"]}
+        self.assertEqual(self.read(shorter, "d")[0].key, selected.key)
+        blocked, = self.read(data, "c", mini_me_current_only=True)
+        self.assertEqual(blocked.issue, "missing_selected_user")
 
     def test_hidden_input_breaks_context(self):
         nodes = {"a": node("assistant", "原话"),
