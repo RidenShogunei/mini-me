@@ -1,5 +1,6 @@
 """All reference and generated answers are synthetic."""
 
+import math
 import os
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 from mini_me.sft.compare import chunks, compare, losses
 from mini_me.sft.context_probe import PROBLEMS, probe_ids
-from mini_me.sft.heldout import Case, distractors, normalized, overlap, summary
+from mini_me.sft.heldout import Case, describe, distractors, normalized, overlap, summary
 
 
 def fixture():
@@ -20,6 +21,54 @@ def fixture():
 
 
 class PairTests(unittest.TestCase):
+    def test_describe_separates_body_mass_eos_truncation_and_context_pairs(self):
+        rows = [
+            dict(
+                ref="a", source="wx", kind="judgment", group="g1",
+                reference="完整回答", target_tokens=4,
+                base=dict(text="生成一", nll=4.0, body=3.0, other_body=2.0, overlap=0.5, ended=True),
+                tuned=dict(text="生成二", nll=2.0, body=1.0, other_body=3.0, overlap=0.75, ended=False),
+            ),
+            dict(
+                ref="b", source="wx", kind="judgment", group="g2",
+                reference="另一答", target_tokens=2,
+                base=dict(text=" ", nll=2.0, body=1.0, other_body=None, overlap=0.0, ended=True),
+                tuned=dict(text="另一答", nll=2.0, body=1.5, other_body=None, overlap=1.0, ended=True),
+            ),
+        ]
+        stats = describe(rows)
+        self.assertAlmostEqual(stats["base"]["nll"], (4.0 + 2.0) / 6)
+        self.assertAlmostEqual(stats["base"]["body_ppl"], math.exp(4.0 / (6 - 2)))
+        self.assertEqual(stats["base"]["truncated"], 0)
+        self.assertEqual(stats["tuned"]["truncated"], 1)
+        self.assertEqual(stats["base"]["empty"], 1)
+        self.assertEqual(stats["base"]["paired_context"], 1)
+        self.assertEqual(stats["base"]["preferred_context"], 0)
+        self.assertEqual(stats["tuned"]["preferred_context"], 1)
+        self.assertEqual(stats["lower_nll"], 1)
+        self.assertEqual(stats["higher_overlap"], 2)
+
+    def test_chunks_use_identical_boundaries_by_length_ref_and_budget(self):
+        short = {f"s{i:02d}": (0,) for i in range(33)}
+        by_count = [list(b) for b in chunks(short, 64)]
+        self.assertEqual(len(by_count), 2)
+        self.assertEqual(len(by_count[0]), 32)
+        self.assertEqual(len(by_count[1]), 1)
+
+        long_ref = (99,) * 2049
+        heavy = {"alpha": long_ref, "beta": long_ref}
+        self.assertEqual(list(chunks(heavy, 192)), [["alpha"], ["beta"]])
+
+        width = 100
+        max_new = 192
+        budget = width + max_new
+        limit = 8500 // budget
+        refs = {f"k{i:02d}": tuple(range(width)) for i in range(limit + 1)}
+        batches = list(chunks(refs, max_new))
+        self.assertGreater(len(batches), 1)
+        self.assertEqual(sum(len(b) for b in batches), limit + 1)
+        self.assertLessEqual(max(len(b) for b in batches), limit)
+
     @unittest.skipUnless(os.getenv("MINIME_TOKENIZER"), "需要离线 Qwen3 分词器")
     def test_context_probe_preserves_constraint_and_options(self):
         from mini_me.sft.preflight import tokenizer
