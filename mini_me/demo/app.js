@@ -154,15 +154,20 @@ el("run").onclick = async () => {
 (async () => {
   try {
     const status = await request("/api/status");
+    if (!status.chat) {
+      const chatUrl = new URL("/chat", location.href);
+      chatUrl.port = String(Number(location.port) + 1);
+      el("chat-link").href = chatUrl.href;
+    }
     examples = await request("/api/examples");
     for (const [i, item] of examples.entries()) {
       el("sample").add(new Option(item.title, String(i)));
     }
     for (const opt of el("model").options) {
       opt.disabled =
-        opt.value === "both" ? status.models.length !== 2 : !status.models.includes(opt.value);
+        opt.value === "both" ? !["v5", "v6"].every((m) => status.models.includes(m)) : !status.models.includes(opt.value);
     }
-    if (el("model").selectedOptions[0].disabled) el("model").value = status.models[0] || "";
+    if (el("model").selectedOptions[0].disabled) el("model").value = status.models.find((m) => ["v5", "v6"].includes(m)) || "";
     if (examples.length) {
       el("sample").value = "0";
       loadExample();
@@ -170,7 +175,7 @@ el("run").onclick = async () => {
     }
     el("progress").textContent =
       "本机已连接 · " + status.models.map((x) => x.toUpperCase()).join(" / ");
-    el("run").disabled = !status.models.length;
+    el("run").disabled = !el("model").value;
   } catch (e) {
     el("progress").textContent = e.message;
     el("run").disabled = true;

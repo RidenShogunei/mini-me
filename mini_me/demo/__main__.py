@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import webbrowser
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -30,7 +31,7 @@ class LocalServer(ThreadingHTTPServer):
 
 def validate_request(payload, available):
     models, messages = payload["models"], payload["messages"]
-    if not isinstance(models, list) or models not in (["v5"], ["v6"], ["v5", "v6"]):
+    if not isinstance(models, list) or models not in (["base"], ["v5"], ["v6"], ["v5", "v6"]):
         raise ValueError("请选择模型")
     if any(name not in available for name in models):
         raise ValueError("所选权重尚未就绪")
@@ -52,7 +53,8 @@ class Engine:
         self.model = self.tok = None
 
     def available(self):
-        return [name for name, folder in MODELS.items()
+        base = ["base"] if (self.root / "Qwen3-4B" / "config.json").is_file() else []
+        return base + [name for name, folder in MODELS.items()
                 if (self.root / folder / "run.json").is_file()]
 
     def start(self, payload):
@@ -89,27 +91,31 @@ class Engine:
             if len(ids) + 192 > 4096:
                 raise ValueError("前文超过窗口。请缩短对话并为回复预留 192 个 token。")
             self.update(tokens=len(ids))
+            if self.model is None:
+                self.update(stage="加载 Qwen3-4B 基座")
+                self.model = quantized(base)
             for name in models:
-                path = self.root / MODELS[name]
-                if self.model is None or name not in self.model.peft_config:
+                if name != "base" and name not in getattr(self.model, "peft_config", {}):
+                    path = self.root / MODELS[name]
                     self.update(stage="校验 " + name.upper() + " 权重")
                     manifest = read(path / "run.json")
                     if any(_digest(path / file) != manifest[key] for file, key in
                            [("adapter_model.safetensors", "adapter"), ("adapter_config.json", "adapter_config")]):
                         raise ValueError("适配器校验失败")
-                    if self.model is None:
-                        self.update(stage="加载 Qwen3-4B 基座")
-                        core = quantized(base)
-                        self.update(stage="挂载 " + name.upper() + " 适配器")
-                        self.model = PeftModel.from_pretrained(core, path, adapter_name=name,
+                    self.update(stage="挂载 " + name.upper() + " 适配器")
+                    if not isinstance(self.model, PeftModel):
+                        self.model = PeftModel.from_pretrained(self.model, path, adapter_name=name,
                                                               local_files_only=True)
                     else:
-                        self.update(stage="挂载 " + name.upper() + " 适配器")
                         self.model.load_adapter(path, adapter_name=name, local_files_only=True)
-                self.model.set_adapter(name)
+                scope = nullcontext()
+                if name != "base":
+                    self.model.set_adapter(name)
+                elif isinstance(self.model, PeftModel):
+                    scope = self.model.disable_adapter()
                 self.model.eval()
                 self.update(stage="生成 " + name.upper() + " 回答")
-                with torch.inference_mode(), torch.autocast("cuda", dtype=(
+                with scope, torch.inference_mode(), torch.autocast("cuda", dtype=(
                         torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)):
                     answers[name] = decode(self.model, self.tok, [ids], 192)[0]
                 self.update(answers=dict(answers))
@@ -144,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {})
         engine = self.server.engine
         if self.path == "/api/status":
-            return self.send(200, dict(app="mini-me", models=engine.available()))
+            return self.send(200, dict(app="mini-me", models=engine.available(), chat="/chat"))
         if self.path == "/api/examples":
             path = engine.root / "context-v6" / "examples.json"
             return self.send(200, read(path) if path.is_file() else [])
@@ -153,7 +159,8 @@ class Handler(BaseHTTPRequestHandler):
                 job = dict(engine.job)
             return self.send(200, job) if self.path == "/api/job/" + job.get("id", "?") else self.send(404, {})
         assets = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
-                  "/app.js": ("app.js", "text/javascript")}
+                  "/app.js": ("app.js", "text/javascript"), "/chat": ("chat.html", "text/html"),
+                  "/chat.js": ("chat.js", "text/javascript")}
         if self.path not in assets:
             return self.send(404, {})
         asset, mime = assets[self.path]
@@ -182,22 +189,28 @@ def main():
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false")
-    url = f"http://127.0.0.1:{args.port}"
-    try:
-        server = LocalServer(("127.0.0.1", args.port), Handler)
-    except OSError:
-        from urllib.request import urlopen
-        with urlopen(url + "/api/status", timeout=2) as resp:
-            if json.load(resp).get("app") != "mini-me":
+    from urllib.request import urlopen
+    for port in (args.port, args.port + 1):
+        url = f"http://127.0.0.1:{port}"
+        try:
+            server = LocalServer(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            with urlopen(url + "/api/status", timeout=2) as resp:
+                status = json.load(resp)
+            if status.get("app") != "mini-me":
                 raise RuntimeError("端口已被其他程序使用")
-        if args.open:
-            webbrowser.open(url)
-        return
+            if status.get("chat") == "/chat":
+                if args.open:
+                    webbrowser.open(url + "/chat")
+                return
+    else:
+        raise RuntimeError("两个端口都在运行早期版本的工作台")
     server.host = f"127.0.0.1:{server.server_port}"
     server.engine = Engine(args.root.resolve())
     print("Mini-Me  " + url, flush=True)
     if args.open:
-        webbrowser.open(url)
+        webbrowser.open(url + "/chat")
     with server:
         server.serve_forever()
 

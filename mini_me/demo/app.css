@@ -244,3 +244,23 @@ summary:focus-visible {
     font-size: 11px;
   }
 }
+.chat { max-width: 860px; }
+.chat .mast { margin-bottom: 16px; }
+.chat label:first-child { margin-top: 0; }
+header a { color: #245245; align-self: center; }
+#history {
+  max-height: 48vh;
+  overflow-y: auto;
+  margin: 20px 0;
+}
+#history article {
+  width: fit-content;
+  max-width: 92%;
+  border-radius: 8px;
+  margin: 8px 0;
+  padding: 10px 14px;
+  background: #f2f3ef;
+}
+#history article.mine { margin-left: auto; background: #e9f1e3; }
+#history strong { font-size: 13px; color: #3d5949; }
+#history p { margin: 3px 0; white-space: pre-wrap; overflow-wrap: anywhere; }

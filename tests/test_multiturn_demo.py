@@ -55,6 +55,10 @@ class ContextTests(unittest.TestCase):
                 read_context(p, [record])
 
     def test_browser_model_selection_and_roles(self):
+        base_request = dict(models=["base"], messages=[message("user", "你好")])
+        self.assertEqual(validate_request(base_request, ["base"]), (["base"], base_request["messages"]))
+        with self.assertRaises(ValueError):
+            validate_request(base_request, ["v6"])
         payload = dict(models=["v5","v6"], messages=[message("user","继续吗")])
         self.assertEqual(validate_request(payload, ["v5","v6"]), (payload["models"], payload["messages"]))
         for changed in [dict(payload, messages=[]), dict(payload, models=["unknown"]),
