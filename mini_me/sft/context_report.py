@@ -44,7 +44,8 @@ def export(samples, context, multi, single, model, out, picks):
         return read(folder / "pairs.json"), spec
     longer, spec = checked(multi, True)
     shorter, previous = checked(single, False)
-    for key in ("adapter", "baseline_adapter", "manifest", "tokenizer", "max_new_tokens", "seed", "greedy", "thinking"):
+    for key in ("adapter", "baseline_adapter", "manifest", "base", "tokenizer", "max_new_tokens",
+                "seed", "greedy", "thinking", "code", "metrics", "split"):
         if previous[key] != spec[key]:
             raise ValueError("两种前文条件的设置不同")
     tok = tokenizer(model)
