@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mini_me.demo.__main__ import validate_request
+from mini_me.demo.__main__ import Handler, LocalServer, validate_request
 from mini_me.sft.context_report import history_echo
 from mini_me.sft.multiturn import fitted_prompt, read_context
 
@@ -15,6 +15,12 @@ def message(role, content):
 
 
 class ContextTests(unittest.TestCase):
+    def test_second_listener_cannot_take_over_the_port(self):
+        with LocalServer(("127.0.0.1", 0), Handler) as first:
+            with self.assertRaises(OSError):
+                with LocalServer(first.server_address, Handler):
+                    pass
+
     def test_history_echo_counts_only_long_copies_of_personal_turns(self):
         earlier = "a" * 20
         partner = "b" * 25

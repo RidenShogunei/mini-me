@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import secrets
+import socket
 import threading
 import time
 import webbrowser
@@ -16,6 +17,15 @@ from mini_me.sft.preflight import tokenizer
 
 HERE = Path(__file__).resolve().parent
 MODELS = {"v5": "qlora-high", "v6": "qlora-v6"}
+
+
+class LocalServer(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def validate_request(payload, available):
@@ -174,7 +184,7 @@ def main():
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false")
     url = f"http://127.0.0.1:{args.port}"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        server = LocalServer(("127.0.0.1", args.port), Handler)
     except OSError:
         from urllib.request import urlopen
         with urlopen(url + "/api/status", timeout=2) as resp:
