@@ -6,6 +6,7 @@ from pathlib import Path
 from mini_me.clean.pipeline import _digest
 from .samples import SCHEMA, SPLITS, digest, example, plan
 from .sources import read_checked
+from .multiturn import fitted_prompt, read_context
 
 
 def tokenizer(path):
@@ -70,7 +71,7 @@ def measure(pool, tok, limit):
     return dict(lengths=stats, limit=limit, training=False)
 
 
-def check(pool, review, folder, tok, limit):
+def check(pool, review, folder, tok, limit, *, context=None):
     """Re-check the live review and original inputs, even if cached files hash correctly."""
     folder = Path(folder)
     manifest = json.loads((folder / "manifest.json").read_text("utf8"))
@@ -85,6 +86,7 @@ def check(pool, review, folder, tok, limit):
         return read_checked(folder / name, manifest["checksums"][name])
 
     index = read("index.jsonl")
+    checksum, prefixes = read_context(context, index) if context else (None, {})
     if len(index) != len(rows):
         raise ValueError("索引数量不符")
     cursor = iter(index)
@@ -96,7 +98,7 @@ def check(pool, review, folder, tok, limit):
         expected = [(g, r) for name, g, r in rows if name == split]
         if len(samples) != len(expected):
             raise ValueError("分区分配有误")
-        lengths, supervised = [], 0
+        lengths, supervised, extended = [], 0, 0
         if split != "test":
             datasets[split] = []
         for position, (payload, (group, row)) in enumerate(zip(samples, expected, strict=True), 1):
@@ -106,13 +108,20 @@ def check(pool, review, folder, tok, limit):
                     ref=row.ref, split=split, group=group, ordinal=position, event=row.event,
                     sha256=digest(payload)):
                 raise ValueError("样本内容与审核来源或索引不一致")
-            batch = encode(tok, payload["prompt"], row.answer, limit)
+            prompt = fitted_prompt(tok, prefixes.get(row.ref), payload["prompt"], limit)
+            extended += int(len(prompt) > len(payload["prompt"]))
+            batch = encode(tok, prompt, row.answer, limit)
             lengths.append(len(batch["input_ids"]))
             supervised += sum(v != -100 for v in batch["labels"])
             if split != "test":
                 datasets[split].append(batch)
         stats[split] = dict(rows=len(samples), max_tokens=max(lengths),
                             tokens=sum(lengths), supervised_tokens=supervised)
+        if context:
+            stats[split]["extended"] = extended
     if manifest["groups"] != len(groups):
         raise ValueError("独立事件组数量不符")
-    return dict(manifest=digest(manifest), splits=stats, max_length=limit, training=False), datasets
+    report = dict(manifest=digest(manifest), splits=stats, max_length=limit, training=False)
+    if context:
+        report["context_sha256"] = checksum
+    return report, datasets

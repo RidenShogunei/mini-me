@@ -11,6 +11,7 @@ from pathlib import Path
 from mini_me.clean.pipeline import REPO, _digest
 from .adapter import quantized
 from .heldout import cases, distractors, overlap, summary, validation_metrics
+from .multiturn import read_context
 from .preflight import check, tokenizer, tokenizer_id
 from .samples import digest
 from .sources import load, read_checked
@@ -43,7 +44,12 @@ def resolve(args, tok, *, split="test"):
         raise ValueError("基座文件与训练时不同")
     manifest = read(args.samples / "manifest.json")
     index = read_checked(args.samples / "index.jsonl", manifest["checksums"]["index.jsonl"])
-    held = cases(tok, pool, index, args.limit, split=split)
+    prefixes = {}
+    if args.context:
+        checksum, prefixes = read_context(args.context, index)
+        if train.get("context_sha256") != checksum:
+            raise ValueError("评估与训练的多轮来源不同")
+    held = cases(tok, pool, index, args.limit, split=split, prefixes=prefixes)
     if len(held) != train["splits"][split]["rows"]:
         raise ValueError("评估条数不符")
     return held, train
@@ -140,7 +146,7 @@ def validate(model, examples):
     return rows
 
 
-def compare(model, tok, examples, out, max_new):
+def compare(model, tok, examples, out, max_new, baseline=False):
     import torch
 
     prompts = {r.ref: r.prompt for r in examples}
@@ -150,7 +156,9 @@ def compare(model, tok, examples, out, max_new):
                           other_ref=paired.get(r.ref)) for r in examples}
     for side in ("base", "tuned"):
         started = time.monotonic()
-        ctx = model.disable_adapter() if side == "base" else nullcontext()
+        if baseline:
+            model.set_adapter("previous" if side == "base" else "default")
+        ctx = model.disable_adapter() if side == "base" and not baseline else nullcontext()
         with ctx:
             torch.cuda.empty_cache()
             done = 0
@@ -190,6 +198,8 @@ def options():
     for option in ("model", "adapter", "review", "samples", "out", "wechat", "chatgpt"):
         parser.add_argument("--" + option, type=Path, required=option not in {"wechat", "chatgpt"})
     parser.add_argument("--history", action="append", default=[], type=Path)
+    parser.add_argument("--context", type=Path)
+    parser.add_argument("--baseline-adapter", type=Path, help="显式指定有权重的对照模型")
     parser.add_argument("--limit", type=int, default=2048)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--probe", action="store_true", help="额外做合成的远距离条件选择检查")
@@ -219,6 +229,16 @@ def main():
                     max_new_tokens=0 if args.validation_only else args.max_new_tokens,
                     code=_digest(Path(__file__)), metrics=_digest(Path(__file__).with_name("heldout.py")),
                     seed=42)
+    if args.context:
+        identity["context_sha256"] = trained["context_sha256"]
+    if args.baseline_adapter:
+        baseline = read(args.baseline_adapter / "run.json")
+        if (baseline["base"] != trained["base"] or baseline["manifest"] != trained["manifest"]
+                or baseline["tokenizer"] != trained["tokenizer"]
+                or baseline["adapter"] != _digest(args.baseline_adapter / "adapter_model.safetensors")
+                or baseline["adapter_config"] != _digest(args.baseline_adapter / "adapter_config.json")):
+            raise ValueError("对照适配器或训练快照不匹配")
+        identity["baseline_adapter"] = baseline["adapter"]
     scratch = dest.parent / (dest.name + "-pending")
     scratch.mkdir(parents=True, exist_ok=True)
     marker = scratch / "identity.json"
@@ -231,6 +251,10 @@ def main():
         store(marker, identity)
     set_seed(42)
     model = load_pair(args.model, args.adapter)
+    if args.baseline_adapter:
+        model.load_adapter(args.baseline_adapter, adapter_name="previous", is_trainable=False,
+                           local_files_only=True)
+        model.eval()
     dtype = torch.bfloat16 if trained["settings"]["bf16"] else torch.float16
     with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
         if args.validation_only:
@@ -242,7 +266,8 @@ def main():
             scratch.rename(dest)
             print(json.dumps(metrics), flush=True)
             return
-        results = compare(model, tok, examples, scratch, args.max_new_tokens)
+        results = compare(model, tok, examples, scratch, args.max_new_tokens,
+                          baseline=bool(args.baseline_adapter))
     stats = summary(results)
     store(scratch / "pairs.json", results)
     store(scratch / "summary.json", dict(metrics=stats, evaluation=identity, training=False,

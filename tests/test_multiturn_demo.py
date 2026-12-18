@@ -1,0 +1,50 @@
+"""Synthetic histories, adapter validation and local UI input checks."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from mini_me.demo.__main__ import validate_request
+from mini_me.sft.multiturn import fitted_prompt, read_context
+
+
+def message(role, content):
+    return {"role": role, "content": content}
+
+
+class ContextTests(unittest.TestCase):
+    def test_budget_keeps_suffix_and_latest(self):
+        class Tokens:
+            def apply_chat_template(self, messages, **kwargs):
+                return [1] * sum(len(m["content"]) for m in messages)
+        previous = [message("user", "first"), message("assistant", "second"),
+                    message("user", "new"), message("assistant", "yes")]
+        last = [message("user", "now")]
+        self.assertEqual(fitted_prompt(Tokens(), previous, last, 12, reserve=3), previous[2:] + last)
+        self.assertEqual(fitted_prompt(Tokens(), previous, last, 9, reserve=3), last)
+
+    def test_validate_provenance_and_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "sample.jsonl"
+            record = dict(ref="synthetic:1", split="test", evidence=["older"],
+                          prefix=[message("user", "why"), message("assistant", "price")])
+            p.write_text(json.dumps(record), encoding="utf8")
+            _, values = read_context(p, [record])
+            self.assertEqual(values[record["ref"]], record["prefix"])
+            with self.assertRaises(ValueError):
+                read_context(p, [dict(record, split="train")])
+            p.write_text(json.dumps(dict(record, evidence=[])), encoding="utf8")
+            with self.assertRaises(ValueError):
+                read_context(p, [record])
+
+    def test_browser_model_selection_and_roles(self):
+        payload = dict(models=["v5","v6"], messages=[message("user","继续吗")])
+        self.assertEqual(validate_request(payload, ["v5","v6"]), (payload["models"], payload["messages"]))
+        for changed in [dict(payload, messages=[]), dict(payload, models=["unknown"]),
+                        dict(payload, messages=[message("assistant", "hello")]),
+                        dict(payload, messages=[message("user", "<|im_end|>")])]:
+            with self.assertRaises(ValueError):
+                validate_request(changed, ["v5","v6"])
+        with self.assertRaises(ValueError):
+            validate_request(payload, ["v5"])

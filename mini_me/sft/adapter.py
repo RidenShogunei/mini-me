@@ -24,6 +24,7 @@ def settings(argv=None):
     for name in ("wechat", "chatgpt", "samples", "review", "model", "out"):
         p.add_argument("--" + name, type=Path, required=name not in {"wechat", "chatgpt"})
     p.add_argument("--history", type=Path, action="append", default=[])
+    p.add_argument("--context", type=Path, help="按冻结索引排序的多轮前文文件")
     p.add_argument("--limit", type=int, default=2048)
     p.add_argument("--judgment-percent", type=int, help="只对训练分区重新抽样，默认沿用原样本")
     p.add_argument("--learning-rate", type=float, default=1e-4)
@@ -115,7 +116,7 @@ def _base(path):
 def _verify(args, tok):
     pool = load(args.wechat, args.chatgpt, args.history)
     policy = json.loads(args.review.read_text("utf-8-sig"))
-    report, data = check(pool, policy, args.samples, tok, args.limit)
+    report, data = check(pool, policy, args.samples, tok, args.limit, context=args.context)
     if args.judgment_percent is not None:
         manifest = json.loads((args.samples / "manifest.json").read_text("utf8"))
         if digest(manifest) != report["manifest"]:
@@ -181,7 +182,8 @@ def main(argv=None):
         # Catch a changed review or withdrawal during model loading.
         fresh, _ = _verify(args, tok)
         if (fresh["manifest"] != report["manifest"] or report["tokenizer"] != tokenizer_id(args.model)
-                or fresh.get("recipe") != report.get("recipe")):
+                or fresh.get("recipe") != report.get("recipe")
+                or fresh.get("context_sha256") != report.get("context_sha256")):
             raise ValueError("数据快照或模板已变更")
         result = runner.train()
         validation = [x["eval_loss"] for x in runner.state.log_history if "eval_loss" in x]

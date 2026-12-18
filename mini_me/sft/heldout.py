@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from mini_me.clean import fingerprint
 from .preflight import encode
+from .multiturn import fitted_prompt
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,7 @@ class Case:
         return self.ref.partition(":")[0]
 
 
-def cases(tok, pool, index, limit, *, split="test"):
+def cases(tok, pool, index, limit, *, split="test", prefixes=None):
     if split not in ("validation", "test"):
         raise ValueError("只可评估验证集或测试集")
     examples = []
@@ -33,6 +34,7 @@ def cases(tok, pool, index, limit, *, split="test"):
             continue
         row = pool.records[entry["ref"]]
         messages = [dict(role=k, content=t) for k, t in row.prompt]
+        messages = fitted_prompt(tok, (prefixes or {}).get(row.ref), messages, limit)
         tokens = encode(tok, messages, row.answer, limit)
         first = next(i for i, v in enumerate(tokens["labels"]) if v != -100)
         # Build generation inputs separately. Labels cannot affect the prefix.
