@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from mini_me.demo.__main__ import validate_request
+from mini_me.sft.context_report import history_echo
 from mini_me.sft.multiturn import fitted_prompt, read_context
 
 
@@ -14,6 +15,15 @@ def message(role, content):
 
 
 class ContextTests(unittest.TestCase):
+    def test_history_echo_counts_only_long_copies_of_personal_turns(self):
+        earlier = "a" * 20
+        partner = "b" * 25
+        case = dict(messages=[message("user", partner), message("assistant", earlier),
+                              message("user", partner)],
+                    v5=partner, v6=earlier.upper() + " " + partner[:20], reference=earlier[:19])
+        no_history = dict(case, messages=[message("user", earlier)])
+        self.assertEqual(history_echo([case, no_history]), dict(with_history=1, v5=0, v6=1, reference=0))
+
     def test_budget_keeps_suffix_and_latest(self):
         class Tokens:
             def apply_chat_template(self, messages, **kwargs):
