@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mini_me.sft.compare import chunks, compare, losses, validate
+from mini_me.sft.compare import chunks, compare, decode, losses, validate
 from mini_me.sft.context_probe import PROBLEMS, last_logits, probe_ids
 from mini_me.sft.heldout import (
     Case, cases, describe, distractors, normalized, overlap, summary, validation_metrics,
@@ -23,6 +23,21 @@ def fixture():
 
 
 class PairTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("MINIME_SFT_SMOKE"), "需要本地 Transformers")
+    def test_greedy_generation_overrides_model_sampling_defaults(self):
+        from types import SimpleNamespace
+        from transformers import Qwen3Config, Qwen3ForCausalLM
+
+        model = Qwen3ForCausalLM(Qwen3Config(vocab_size=16, hidden_size=32,
+            intermediate_size=64, num_attention_heads=4, num_key_value_heads=2,
+            head_dim=8, num_hidden_layers=1, pad_token_id=0, eos_token_id=2)).eval()
+        model.generation_config.do_sample = True
+        model.generation_config.temperature = 0.6
+        tokenizer = SimpleNamespace(pad_token_id=0, eos_token_id=2, decode=lambda ids, **kw: str(ids))
+        with patch("torch.multinomial", side_effect=AssertionError("Unexpected sampling")):
+            replies = decode(model, tokenizer, [[1, 3], [1]], 3)
+        self.assertEqual(len(replies), 2)
+
     def test_selection_excludes_eos_and_uses_equal_answer_weight(self):
         # Each judgment receives a matched and a mismatched prompt. Style has no match.
         values = [(7, 4), (8, 5), (10, 8), (4, 3), (4, 1)]

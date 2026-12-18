@@ -89,7 +89,7 @@ def decode(model, tok, prompts, max_new):
                               do_sample=False, max_new_tokens=max_new, use_cache=True)
     output = model.generate(input_ids=torch.tensor(ids, device=model.device),
                             attention_mask=torch.tensor(masks, device=model.device),
-                            generation_config=config)
+                            generation_config=config, use_model_defaults=False)
     replies = []
     for seq in output[:, width:].tolist():
         end = next((i for i, v in enumerate(seq) if v in (pad, eos)), len(seq))
