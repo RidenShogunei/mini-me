@@ -59,7 +59,7 @@ byId("compose").onsubmit = async (event) => {
     const {id} = await request("/api/generate", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({models: [key], messages}),
+      body: JSON.stringify({models: [key], messages, mode: "chat"}),
     });
     for (;;) {
       const job = await request("/api/job/" + id);
@@ -71,7 +71,8 @@ byId("compose").onsubmit = async (event) => {
         entries.push(turn, {role: "assistant", content: answer.text});
         message.value = "";
         progress.textContent = "已完成 · " + job.seconds + " 秒" +
-          (answer.ended ? "" : " · 回复达到长度上限") +
+          (answer.stop_reason === "repetition" ? " · 已在重复处停止" :
+            answer.ended ? "" : " · 回复达到长度上限") +
           (entries.length > 16 ? " · 已使用最近 7 轮前文" : "");
         break;
       }

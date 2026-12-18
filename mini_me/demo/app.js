@@ -118,7 +118,7 @@ el("run").onclick = async () => {
     const { id } = await request("/api/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ models, messages }),
+      body: JSON.stringify({ models, messages, mode: "evaluation" }),
     });
     for (;;) {
       const job = await request("/api/job/" + id);

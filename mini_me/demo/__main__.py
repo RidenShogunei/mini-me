@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from mini_me.clean.pipeline import _digest
+from mini_me.demo.repetition import chat_reply, repair_history
 from mini_me.sft.compare import decode, read
 from mini_me.sft.preflight import tokenizer
 
@@ -59,6 +60,7 @@ class Engine:
 
     def start(self, payload):
         models, messages = validate_request(payload, self.available())
+        chat = payload.get("mode", "chat" if len(models) == 1 else "evaluation") == "chat"
         with self.guard:
             if self.job.get("running"):
                 raise ValueError("已有生成任务正在运行")
@@ -66,7 +68,7 @@ class Engine:
             self.job = dict(id=secrets.token_hex(12), running=True, stage="排队",
                             answers={}, seconds=0, events=[{"stage": "排队", "elapsed": 0}])
             job_id = self.job["id"]
-        threading.Thread(target=self.generate, args=(models, messages), daemon=True).start()
+        threading.Thread(target=self.generate, args=(models, messages, chat), daemon=True).start()
         return job_id
 
     def update(self, **values):
@@ -76,7 +78,7 @@ class Engine:
                 self.job["events"] = [*self.job["events"], event]
             self.job.update(values)
 
-    def generate(self, models, messages):
+    def generate(self, models, messages, chat):
         started = time.monotonic()
         answers = {}
         try:
@@ -86,7 +88,8 @@ class Engine:
             self.update(stage="加载分词器")
             base = self.root / "Qwen3-4B"
             self.tok = self.tok or tokenizer(base)
-            ids = self.tok.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
+            prompt = repair_history(messages) if chat else messages
+            ids = self.tok.apply_chat_template(prompt, tokenize=True, add_generation_prompt=True,
                                                 enable_thinking=False)
             if len(ids) + 192 > 4096:
                 raise ValueError("前文超过窗口。请缩短对话并为回复预留 192 个 token。")
@@ -117,7 +120,11 @@ class Engine:
                 self.update(stage="生成 " + name.upper() + " 回答")
                 with scope, torch.inference_mode(), torch.autocast("cuda", dtype=(
                         torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)):
-                    answers[name] = decode(self.model, self.tok, [ids], 192)[0]
+                    if chat:
+                        previous = prompt[-2]["content"] if len(prompt) > 2 and prompt[0]["role"] == "system" else ""
+                        answers[name] = chat_reply(self.model, self.tok, ids, 192, self.update, previous)
+                    else:
+                        answers[name] = decode(self.model, self.tok, [ids], 192)[0]
                 self.update(answers=dict(answers))
             self.update(stage="已完成")
         except Exception as exc:
