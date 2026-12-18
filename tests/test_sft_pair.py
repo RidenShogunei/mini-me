@@ -38,6 +38,21 @@ class PairTests(unittest.TestCase):
             replies = decode(model, tokenizer, [[1, 3], [1]], 3)
         self.assertEqual(len(replies), 2)
 
+    @unittest.skipUnless(os.getenv("MINIME_SFT_SMOKE"), "需要本地 Transformers")
+    def test_sample_generation_uses_untruncated_temperature_sampling(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import torch
+
+        model = SimpleNamespace(device="cpu", generate=Mock(return_value=torch.tensor([[1, 3, 2]])))
+        tok = SimpleNamespace(pad_token_id=0, eos_token_id=2, decode=lambda ids, **kw: str(ids))
+        decode(model, tok, [[1, 3]], 192, sample=True)
+        args = model.generate.call_args.kwargs
+        cfg = args["generation_config"]
+        self.assertTrue(cfg.do_sample)
+        self.assertEqual((cfg.temperature, cfg.top_p, cfg.top_k), (0.7, 1.0, 0))
+        self.assertFalse(args["use_model_defaults"])
+
     def test_selection_excludes_eos_and_uses_equal_answer_weight(self):
         # Each judgment receives a matched and a mismatched prompt. Style has no match.
         values = [(7, 4), (8, 5), (10, 8), (4, 3), (4, 1)]

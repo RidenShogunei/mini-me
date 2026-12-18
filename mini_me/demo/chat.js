@@ -99,7 +99,7 @@ message.onkeydown = (event) => {
   try {
     const {models} = await request("/api/status");
     for (const option of model.options) option.disabled = !models.includes(option.value);
-    model.value = [...model.options].find((option) => !option.disabled)?.value || "";
+    model.value = models.includes("v6") ? "v6" : ([...model.options].find((option) => !option.disabled)?.value || "");
     byId("send").disabled = !model.value;
     progress.textContent = model.value ? "本机已连接" : "本地模型尚未就绪";
     message.focus();

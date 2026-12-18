@@ -77,7 +77,7 @@ def chunks(prompts, max_new):
         yield batch
 
 
-def decode(model, tok, prompts, max_new, *, logits_processor=None):
+def decode(model, tok, prompts, max_new, *, logits_processor=None, sample=False):
     import torch
     from transformers import GenerationConfig
 
@@ -86,7 +86,8 @@ def decode(model, tok, prompts, max_new, *, logits_processor=None):
     ids = [[pad] * (width - len(p)) + list(p) for p in prompts]
     masks = [[0] * (width - len(p)) + [1] * len(p) for p in prompts]
     config = GenerationConfig(pad_token_id=pad, eos_token_id=list(dict.fromkeys([eos, pad])),
-                              do_sample=False, max_new_tokens=max_new, use_cache=True)
+                              do_sample=sample, max_new_tokens=max_new, use_cache=True,
+                              **({"temperature": 0.7, "top_p": 1.0, "top_k": 0} if sample else {}))
     output = model.generate(input_ids=torch.tensor(ids, device=model.device),
                             attention_mask=torch.tensor(masks, device=model.device),
                             generation_config=config, use_model_defaults=False,
