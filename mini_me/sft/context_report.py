@@ -3,13 +3,32 @@
 import argparse
 import json
 import statistics
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from mini_me.clean.pipeline import REPO, _digest
 from .compare import read, store
+from .heldout import normalized
 from .multiturn import fitted_prompt, read_context
 from .preflight import tokenizer
 from .sources import read_checked
+
+
+def history_echo(examples):
+    counts = dict(v5=0, v6=0, reference=0)
+    with_history = 0
+    for case in examples:
+        earlier = [normalized(m["content"]) for m in case["messages"] if m["role"] == "assistant"]
+        if not earlier:
+            continue
+        with_history += 1
+        for side in counts:
+            answer = normalized(case[side])
+            copied = max(SequenceMatcher(None, answer, previous, autojunk=False)
+                         .find_longest_match().size for previous in earlier)
+            if copied >= 20 and copied * 2 >= len(answer):
+                counts[side] += 1
+    return dict(with_history=with_history, **counts)
 
 
 def metrics(rows):
@@ -74,6 +93,7 @@ def export(samples, context, multi, single, model, out, picks):
         for kind in ("judgment","style"):
             result[label][kind] = metrics([r for r in rows if r["kind"]==kind])
             result[label]["extended_"+kind] = metrics([r for r,yes in zip(rows,extended) if yes and r["kind"]==kind])
+    result["history_echo"] = history_echo(examples)
     if out.resolve().is_relative_to(REPO):
         raise ValueError("展示数据必须存放在仓库外")
     out.mkdir(exist_ok=True,parents=True)
