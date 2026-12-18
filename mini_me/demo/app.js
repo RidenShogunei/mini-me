@@ -163,6 +163,11 @@ el("run").onclick = async () => {
         opt.value === "both" ? status.models.length !== 2 : !status.models.includes(opt.value);
     }
     if (el("model").selectedOptions[0].disabled) el("model").value = status.models[0] || "";
+    if (examples.length) {
+      el("sample").value = "0";
+      loadExample();
+      el("past").open = false;
+    }
     el("progress").textContent =
       "本机已连接 · " + status.models.map((x) => x.toUpperCase()).join(" / ");
     el("run").disabled = !status.models.length;
