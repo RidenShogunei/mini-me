@@ -15,6 +15,7 @@ Mini-Me 尝试用本人的真实对话和日常自述，训练一个在本地运
 | 已审核的微信和 ChatGPT 原话怎样转换成监督样本 | [本地 SFT 管线](docs/sft.md) |
 | 模型用了哪些数据，如何选择配比和验收 | [首轮 SFT 对照记录](docs/sft-v1.md) |
 | 怎样在本机运行模型，比较多轮训练前后的回答 | [一键启动与多轮对照](docs/multiturn.md) |
+| 当前模型的问题、证据和改进路线 | [个人模型问题与方案](docs/personal-model-problems-and-plan.md) |
 | 怎样导入对话、查看隔离原因和隐私规则 | [本地对话清洗](docs/cleaning.md) |
 | 如何开分支、提交、清理、评审和回退 | [开发流程](CONTRIBUTING.md) |
 | 编程助手每次开工和收尾要做什么 | [项目协作约定](AGENTS.md) |
