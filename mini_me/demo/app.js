@@ -24,17 +24,21 @@ function clearAnswers(){
 function loadExample(){
   clearAnswers();el("turns").replaceChildren();count();
   const item=examples[Number(el("sample").value)];
+  el("condition-box").hidden=el("sample").value==="" || !item || item.messages.length<=1;
   if(el("sample").value==="" || !item){el("prompt").value="";answer("gold","选择测试样本后显示");el("mode").textContent="自定义对话";return;}
-  for(let i=0;i<item.messages.length-1;i+=2)turn(item.messages[i].content,item.messages[i+1].content);
-  el("prompt").value=item.messages.at(-1).content;el("past").open=item.messages.length>1;
-  answer("v5",item.v5);answer("v6",item.v6);answer("gold",item.reference);
+  const single=el("condition").value==="single" && !el("condition-box").hidden;
+  const messages=single?item.messages.slice(-1):item.messages;
+  for(let i=0;i<messages.length-1;i+=2)turn(messages[i].content,messages[i+1].content);
+  el("prompt").value=messages.at(-1).content;el("past").open=messages.length>1;
+  answer("v5",single?item.single_v5:item.v5);answer("v6",single?item.single_v6:item.v6);answer("gold",item.reference);
   el("mode").textContent="已保存的同题评测回答 · 可按原输入重新生成";el("progress").textContent="样本已载入";
 }
-function edit(){if(el("sample").value!==""){el("sample").value="";answer("gold","已编辑输入");clearAnswers();el("mode").textContent="自定义对话";}}
+function edit(){if(el("sample").value!==""){el("sample").value="";el("condition-box").hidden=true;answer("gold","已编辑输入");clearAnswers();el("mode").textContent="自定义对话";}}
 el("add").onclick=()=>{edit();turn();};
 el("turns").addEventListener("click",e=>{if(e.target.classList.contains("remove"))edit();});
 el("turns").addEventListener("input",edit);el("prompt").addEventListener("input",edit);
-el("sample").onchange=loadExample;
+el("sample").onchange=()=>{el("condition").value="multi";loadExample();};
+el("condition").onchange=loadExample;
 el("run").onclick=async()=>{
   if(busy)return;
   const messages=[];

@@ -3,6 +3,7 @@
 <body><header><div class="brand"><i aria-hidden="true">m</i> Mini-Me</div><span class="local">本地推理</span></header>
 <main><div class="mast"><h1>对话工作台</h1><span>Qwen3-4B · QLoRA</span></div>
 <div class="work"><section class="panel"><h2>对话输入</h2><label for="sample">测试样本</label><select id="sample"><option value="">自定义对话</option></select>
+<div id="condition-box" hidden><label for="condition">提供给两个模型的前文</label><select id="condition"><option value="multi">包含恢复的历史</option><option value="single">仅最后一句</option></select></div>
 <details id="past"><summary>此前的对话 <span id="count">0 轮</span></summary><div id="turns"></div><button class="sub" id="add" type="button">＋ 添加一轮</button></details>
 <label for="prompt">对方最后说了什么</label><textarea id="prompt" rows="5" placeholder="输入对方的话，让模型用你的口吻回应。"></textarea>
 <label for="model">推理模型</label><select id="model"><option value="both">V5 与 V6 同题对比</option><option value="v6">V6 · 多轮训练</option><option value="v5">V5 · 单轮训练</option></select>

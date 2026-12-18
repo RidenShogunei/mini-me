@@ -61,7 +61,8 @@ def export(samples, context, multi, single, model, out, picks):
                              + ("判断" if row["kind"] == "judgment" else "风格")
                              + f" · {len(prompt)//2} 轮历史",
                              messages=prompt, reference=row["reference"], v5=row["base"]["text"],
-                             v6=row["tuned"]["text"]))
+                             v6=row["tuned"]["text"], single_v5=old["base"]["text"],
+                             single_v6=old["tuned"]["text"]))
     positions = list(dict.fromkeys(picks + list(range(1,len(held)+1))))
     if not all(1 <= i <= len(held) for i in positions):
         raise ValueError("样本编号超出范围")
