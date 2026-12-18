@@ -50,14 +50,18 @@ class Engine:
         with self.guard:
             if self.job.get("running"):
                 raise ValueError("已有生成任务正在运行")
+            self.started = time.monotonic()
             self.job = dict(id=secrets.token_hex(12), running=True, stage="排队",
-                            answers={}, seconds=0)
+                            answers={}, seconds=0, events=[{"stage": "排队", "elapsed": 0}])
             job_id = self.job["id"]
         threading.Thread(target=self.generate, args=(models, messages), daemon=True).start()
         return job_id
 
     def update(self, **values):
         with self.guard:
+            if "stage" in values and values["stage"] != self.job["stage"]:
+                event = dict(stage=values["stage"], elapsed=round(time.monotonic()-self.started, 1))
+                self.job["events"] = [*self.job["events"], event]
             self.job.update(values)
 
     def generate(self, models, messages):

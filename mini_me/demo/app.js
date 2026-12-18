@@ -18,6 +18,7 @@ function turn(left="", right="") {
 function count(){const n=el("turns").children.length;el("count").textContent=n+" 轮";el("add").disabled=n>=7;}
 function answer(id,text){el(id).textContent=text;}
 function clearAnswers(){
+  el("trace").hidden=true;
   for(const id of ["v5","v6"])answer(id,"等待生成");
 }
 function loadExample(){
@@ -53,6 +54,10 @@ el("run").onclick=async()=>{
       const job=await request("/api/job/"+id);
       el("progress").textContent=[job.stage,job.tokens?job.tokens+" 个输入 token":"",job.running?"":job.seconds+" 秒"].filter(Boolean).join(" · ");
       for(const [name,out] of Object.entries(job.answers))answer(name,out.text+(out.ended?"":"\n〔达到长度上限〕"));
+      el("trace").hidden=false;
+      el("steps").replaceChildren(...job.events.map(event=>{
+        const item=document.createElement("li");item.textContent=event.elapsed.toFixed(1)+" 秒 · "+event.stage;return item;
+      }));
       if(job.error)throw Error(job.error);if(!job.running)break;
       await new Promise(resolve=>setTimeout(resolve,600));
     }
