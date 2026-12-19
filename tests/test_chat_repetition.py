@@ -1,10 +1,23 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from mini_me.demo.repetition import chat_reply, copied_reply, loop_boundary, repair_history
+from mini_me.demo.repetition import (
+    StopLoop, chat_reply, copied_reply, loop_boundary, repair_history, repeated_ending,
+)
 
 
 class RepetitionTests(unittest.TestCase):
+    def test_recurring_endings_trigger_retry_but_parallel_openings_do_not(self):
+        self.assertFalse(repeated_ending("我先去找一个合适的箱子，我先去找一个合适的架子，我先去找一个合适的房间"))
+        text = "我还没想好放在哪里，桌上太乱，确实还没想好放在哪里了，等一等，还是还没想好放在哪里"
+        self.assertIsNone(loop_boundary(text))
+        with patch("mini_me.demo.repetition.decode", side_effect=[
+                [{"text": text}], [{"text": "先放在架子上吧"}]]), patch(
+                    "mini_me.demo.repetition.ReplyPenalty"):
+            answer = chat_reply(None, None, [1], 192, Mock(), sample=True)
+            self.assertTrue(answer["retried"])
+            self.assertEqual(answer["text"], "先放在架子上吧")
+
     def test_copy_check_requires_a_substantial_part_of_the_answer(self):
         phrase = "我先把桌上的书和练习册一起放进纸箱"
         self.assertTrue(copied_reply(phrase, "刚才说过" + phrase))
@@ -33,7 +46,35 @@ class RepetitionTests(unittest.TestCase):
         result = {"text": "好，等会儿见。", "ended": True}
         with patch("mini_me.demo.repetition.decode", return_value=[result]) as decode:
             self.assertIs(chat_reply(None, None, [1], 192, Mock()), result)
-            decode.assert_called_once_with(None, None, [[1]], 192)
+            self.assertEqual(decode.call_count, 1)
+            self.assertFalse(decode.call_args.kwargs["sample"])
+
+    def test_sampled_retry_does_not_return_the_previous_turn(self):
+        phrase = "这次我想先把手头的事情都整理好了再出发"
+        with patch("mini_me.demo.repetition.decode", side_effect=[
+                [{"text": phrase}], [{"text": "嗯，" + phrase}]]) as decode, patch(
+                    "mini_me.demo.repetition.ReplyPenalty"):
+            with self.assertRaisesRegex(ValueError, "重复"):
+                chat_reply(None, Mock(), [1], 192, Mock(), phrase, sample=True)
+            self.assertEqual(decode.call_count, 2)
+            self.assertTrue(all(c.kwargs["sample"] for c in decode.call_args_list))
+            self.assertNotIn("logits_processor", decode.call_args_list[0].kwargs)
+
+    def test_early_stop_ignores_loops_in_the_prompt(self):
+        prompt = "不要重复这句话，" * 5
+        tok = Mock()
+        tok.decode.side_effect = lambda ids, **kwargs: "".join(map(chr, ids))
+        stop = StopLoop(tok, len(prompt))
+        def check(text):
+            row = Mock()
+            row.tolist.return_value = list(map(ord, text))
+            ids = Mock(shape=(1, len(prompt) + len(text)))
+            ids.__getitem__ = Mock(return_value=row)
+            result = stop(ids, None)
+            ids.__getitem__.assert_called_once_with((0, slice(len(prompt), None)))
+            return result
+        self.assertFalse(check("好的，我再想想。"))
+        self.assertTrue(check("我先想一想办法，" * 4))
 
     def test_retry_still_looping_ends_at_first_cycle(self):
         text = "我想把桌上的东西收起来，" * 4

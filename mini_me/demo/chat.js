@@ -3,8 +3,8 @@ const byId = (id) => document.getElementById(id);
 const model = byId("model");
 const message = byId("message");
 const progress = byId("progress");
-const names = {base: "Qwen3-4B", v5: "Mini-Me V5", v6: "Mini-Me V6"};
-const chats = {base: [], v5: [], v6: []};
+const names = {base: "Qwen3-4B", v5: "Mini-Me V5", v6: "Mini-Me V6", v7: "Mini-Me V7"};
+const chats = {base: [], v5: [], v6: [], v7: []};
 let busy = false;
 
 async function request(url, options) {
@@ -71,6 +71,7 @@ byId("compose").onsubmit = async (event) => {
         entries.push(turn, {role: "assistant", content: answer.text});
         message.value = "";
         progress.textContent = "已完成 · " + job.seconds + " 秒" +
+          (answer.retried ? " · 已重新生成" : "") +
           (answer.stop_reason === "repetition" ? " · 已在重复处停止" :
             answer.ended ? "" : " · 回复达到长度上限") +
           (entries.length > 16 ? " · 已使用最近 7 轮前文" : "");

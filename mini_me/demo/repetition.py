@@ -25,6 +25,21 @@ def loop_boundary(text):
     return match.end(1) if match else None
 
 
+class StopLoop:
+    """Check the generated suffix of a single chat every eight tokens."""
+
+    def __init__(self, tok, prefix_length):
+        self.tok = tok
+        self.prefix_length = prefix_length
+
+    def __call__(self, input_ids, scores, **kwargs):
+        if (input_ids.shape[1] - self.prefix_length) % 8:
+            return False
+        text = self.tok.decode(input_ids[0, self.prefix_length:].tolist(),
+                               skip_special_tokens=True, clean_up_tokenization_spaces=False)
+        return loop_boundary(text) is not None
+
+
 class ReplyPenalty:
     def __init__(self, prefix_length, previous_ids=()):
         from transformers import NoRepeatNGramLogitsProcessor, RepetitionPenaltyLogitsProcessor
@@ -70,15 +85,31 @@ def copied_reply(text, previous):
     return match.size >= 16 and match.size >= len(text) * 0.7
 
 
-def chat_reply(model, tok, ids, max_new, update, previous=""):
-    answer = decode(model, tok, [ids], max_new)[0]
-    if loop_boundary(answer["text"]) is None and not copied_reply(answer["text"], previous):
+def repeated_ending(text):
+    """Catch recurring long clause endings without blocking parallel openings."""
+    clauses = re.split(r"[，,。！？!?；;\n]+", text)
+    endings = [re.search(r"[\u4e00-\u9fff]{8}$", part.strip().removesuffix("了"))
+               for part in clauses]
+    tails = [match.group() if match else None for match in endings]
+    return any(tail and tails[max(0, i - 5):i].count(tail) >= 2
+               for i, tail in enumerate(tails))
+
+
+def chat_reply(model, tok, ids, max_new, update, previous="", *, sample=False):
+    options = dict(sample=sample, stopping_criteria=[StopLoop(tok, len(ids))])
+    answer = decode(model, tok, [ids], max_new, **options)[0]
+    if (loop_boundary(answer["text"]) is None and not copied_reply(answer["text"], previous)
+            and not repeated_ending(answer["text"])):
         return answer
     update(stage="检测到重复，重新生成")
     previous_ids = tok.encode(previous, add_special_tokens=False) if previous else ()
-    revised = decode(model, tok, [ids], max_new, logits_processor=[ReplyPenalty(len(ids), previous_ids)])[0]
+    revised = decode(model, tok, [ids], max_new, **options,
+                     logits_processor=[ReplyPenalty(len(ids), previous_ids)])[0]
     boundary = loop_boundary(revised["text"])
     if boundary is not None:
         revised["text"] = revised["text"][:boundary].rstrip("，,；; \n")
         revised.update(stop_reason="repetition", ended=False)
+    if (not revised["text"].strip() or copied_reply(revised["text"], previous)
+            or loop_boundary(revised["text"]) is not None or repeated_ending(revised["text"])):
+        raise ValueError("模型仍在重复，已停止。消息已保留，可以重新发送。")
     return dict(revised, retried=True)

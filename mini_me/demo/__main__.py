@@ -18,7 +18,7 @@ from mini_me.sft.compare import decode, read
 from mini_me.sft.preflight import tokenizer
 
 HERE = Path(__file__).resolve().parent
-MODELS = {"v5": "qlora-high", "v6": "qlora-v6"}
+MODELS = {"v5": "qlora-high", "v6": "qlora-v6", "v7": "qlora-v7"}
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -32,7 +32,7 @@ class LocalServer(ThreadingHTTPServer):
 
 def validate_request(payload, available):
     models, messages = payload["models"], payload["messages"]
-    if not isinstance(models, list) or models not in (["base"], ["v5"], ["v6"], ["v5", "v6"]):
+    if not isinstance(models, list) or models not in (["base"], ["v5"], ["v6"], ["v7"], ["v5", "v6"]):
         raise ValueError("请选择模型")
     if any(name not in available for name in models):
         raise ValueError("所选权重尚未就绪")
@@ -88,8 +88,7 @@ class Engine:
             self.update(stage="加载分词器")
             base = self.root / "Qwen3-4B"
             self.tok = self.tok or tokenizer(base)
-            sampled_chat = chat and models == ["v6"]
-            prompt = repair_history(messages) if chat and not sampled_chat else messages
+            prompt = repair_history(messages) if chat else messages
             ids = self.tok.apply_chat_template(prompt, tokenize=True, add_generation_prompt=True,
                                                 enable_thinking=False)
             if len(ids) + 192 > 4096:
@@ -121,11 +120,10 @@ class Engine:
                 self.update(stage="生成 " + name.upper() + " 回答")
                 with scope, torch.inference_mode(), torch.autocast("cuda", dtype=(
                         torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)):
-                    if sampled_chat:
-                        answers[name] = decode(self.model, self.tok, [ids], 192, sample=True)[0]
-                    elif chat:
-                        previous = prompt[-2]["content"] if len(prompt) > 2 and prompt[0]["role"] == "system" else ""
-                        answers[name] = chat_reply(self.model, self.tok, ids, 192, self.update, previous)
+                    if chat:
+                        previous = prompt[-2]["content"] if len(prompt) > 2 else ""
+                        answers[name] = chat_reply(self.model, self.tok, ids, 192, self.update,
+                                                   previous, sample=name in ("v6", "v7"))
                     else:
                         answers[name] = decode(self.model, self.tok, [ids], 192)[0]
                 self.update(answers=dict(answers))
