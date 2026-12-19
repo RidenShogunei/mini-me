@@ -24,21 +24,32 @@ def tokenizer_id(path):
     return digest({name: _digest(path / name) for name in files if (path / name).is_file()})
 
 
-def _render(tok, messages, generate):
+def _render(tok, messages, generate, thinking=False):
     return tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=generate,
-                                   enable_thinking=False)
+                                   enable_thinking=thinking)
 
 
 def _decode(tok, ids):
     return tok.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
 
 
-def encode(tok, prompt, answer, limit):
+def encode(tok, prompt, answer, limit, *, reasoning=None):
     if not answer.strip() or not prompt or prompt[-1]["role"] != "user":
         raise ValueError("训练目标为空或前文身份错误")
-    prefix = _render(tok, prompt, True)
-    complete = _render(tok, prompt + [dict(role="assistant", content=answer)], False)
-    expected = prefix + answer + tok.eos_token
+    thinking = reasoning is not None
+    final = dict(role="assistant", content=answer)
+    target_text = answer
+    if any(tag in text for text in [answer, reasoning or "", *(m["content"] for m in prompt)]
+           for tag in ("<think>", "</think>", "<|")):
+        raise ValueError("正文含模板控制标记")
+    if thinking:
+        if not reasoning.strip():
+            raise ValueError("思考内容为空")
+        final["reasoning_content"] = reasoning
+        target_text = f"<think>\n{reasoning}\n</think>\n\n{answer}"
+    prefix = _render(tok, prompt, True, thinking)
+    complete = _render(tok, prompt + [final], False, thinking)
+    expected = prefix + target_text + tok.eos_token
     if complete not in (expected, expected + "\n"):
         raise ValueError("模板改写了原话或前后缀无法对齐")
     before = tok.encode(prefix, add_special_tokens=False)
@@ -48,8 +59,13 @@ def encode(tok, prompt, answer, limit):
         raise ValueError("超出上下文长度，拒绝截断")
     if (not before or ids[:len(before)] != before or len(target) < 2
             or target[-1] != tok.eos_token_id or tok.eos_token_id in target[:-1]
-            or _decode(tok, target) != answer + tok.eos_token):
+            or _decode(tok, target) != target_text + tok.eos_token):
         raise ValueError("监督区域未精确覆盖最终回复和结束标记")
+    if thinking:
+        start, end = [tok.convert_tokens_to_ids(t) for t in ("<think>", "</think>")]
+        if (start == end or target[0] != start or target.count(start) != 1
+                or target.count(end) != 1 or not prefix.endswith("<|im_start|>assistant\n")):
+            raise ValueError("未正确监督 Qwen3 思考边界")
     return {"input_ids": ids, "attention_mask": [1] * len(ids),
             "labels": [-100] * len(before) + target}
 
@@ -71,7 +87,7 @@ def measure(pool, tok, limit):
     return dict(lengths=stats, limit=limit, training=False)
 
 
-def check(pool, review, folder, tok, limit, *, context=None):
+def check(pool, review, folder, tok, limit, *, context=None, examples=None):
     """Re-check the live review and original inputs, even if cached files hash correctly."""
     folder = Path(folder)
     manifest = json.loads((folder / "manifest.json").read_text("utf8"))
@@ -111,6 +127,9 @@ def check(pool, review, folder, tok, limit, *, context=None):
             prompt = fitted_prompt(tok, prefixes.get(row.ref), payload["prompt"], limit)
             extended += int(len(prompt) > len(payload["prompt"]))
             batch = encode(tok, prompt, row.answer, limit)
+            if examples is not None:
+                examples[split].append(dict(ref=row.ref, prompt=prompt,
+                                            completion=payload["completion"]))
             lengths.append(len(batch["input_ids"]))
             supervised += sum(v != -100 for v in batch["labels"])
             if split != "test":

@@ -26,7 +26,9 @@ def settings(argv=None):
     p.add_argument("--history", type=Path, action="append", default=[])
     p.add_argument("--context", type=Path, help="按冻结索引排序的多轮前文文件")
     p.add_argument("--limit", type=int, default=2048)
-    p.add_argument("--judgment-percent", type=int, help="只对训练分区重新抽样，默认沿用原样本")
+    recipe = p.add_mutually_exclusive_group()
+    recipe.add_argument("--judgment-percent", type=int, help="只对训练分区重新抽样，默认沿用原样本")
+    recipe.add_argument("--v7", type=Path, help="核验并使用混合模板快照")
     p.add_argument("--learning-rate", type=float, default=1e-4)
     p.add_argument("--execute", action="store_true", help="显式启动一次训练")
     return p.parse_args(argv)
@@ -116,7 +118,12 @@ def _base(path):
 def _verify(args, tok):
     pool = load(args.wechat, args.chatgpt, args.history)
     policy = json.loads(args.review.read_text("utf-8-sig"))
-    report, data = check(pool, policy, args.samples, tok, args.limit, context=args.context)
+    if args.v7:
+        from .v7 import verify
+        report, data = verify(args.v7, pool, policy, args.samples, args.context, tok,
+                              args.limit, tokenizer_id(args.model))
+    else:
+        report, data = check(pool, policy, args.samples, tok, args.limit, context=args.context)
     if args.judgment_percent is not None:
         manifest = json.loads((args.samples / "manifest.json").read_text("utf8"))
         if digest(manifest) != report["manifest"]:
