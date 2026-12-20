@@ -247,6 +247,45 @@ summary:focus-visible {
 .chat { max-width: 860px; }
 .chat .mast { margin-bottom: 16px; }
 .chat label:first-child { margin-top: 0; }
+.chat-settings {
+  display: flex;
+  gap: 12px 26px;
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+.chat-settings label:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  margin: 0;
+  font-size: 14px;
+}
+.chat-settings [hidden] { display: none; }
+.chat-settings input {
+  appearance: none;
+  cursor: pointer;
+  margin: 0;
+  border-radius: 14px;
+  background: #76837b;
+  padding: 3px;
+  width: 38px;
+  height: 22px;
+}
+.chat-settings input::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: white;
+  border-radius: 50%;
+}
+.chat-settings input:checked { background: #225440; }
+.chat-settings input:checked::before { transform: translateX(16px); }
+.chat-settings input:focus-visible { outline: 3px solid #598b65; outline-offset: 2px; }
+.chat-settings input:disabled { opacity: .6; cursor: wait; }
+#history:empty { display: none; }
+#history small { margin-left: 10px; font-size: 12px; }
 header a { color: #245245; align-self: center; }
 #history {
   max-height: 48vh;

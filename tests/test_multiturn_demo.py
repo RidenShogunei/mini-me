@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mini_me.demo.__main__ import Handler, LocalServer, validate_request
+from mini_me.demo.__main__ import Engine, Handler, LocalServer, chat_options, validate_request
 from mini_me.sft.context_report import history_echo
 from mini_me.sft.multiturn import fitted_prompt, read_context
 
@@ -15,6 +15,32 @@ def message(role, content):
 
 
 class ContextTests(unittest.TestCase):
+    def test_v8_requires_its_own_base_and_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = Engine(Path(tmp) / "sft")
+            for folder in (engine.root / "Qwen3-4B", engine.root / "qlora-v8", engine.v8_base):
+                folder.mkdir(parents=True)
+            (engine.root / "Qwen3-4B" / "config.json").touch()
+            for name in ("run.json", "adapter_model.safetensors", "adapter_config.json"):
+                (engine.root / "qlora-v8" / name).touch()
+            self.assertNotIn("v8", engine.available())
+            (engine.v8_base / "config.json").touch()
+            self.assertIn("v8", engine.available())
+
+    def test_v8_switches_are_independent_and_chat_only(self):
+        req = dict(models=["v8"], messages=[message("user", "明天呢")])
+        validate_request(req, ["v8"])
+        self.assertEqual(chat_options(req), (True, True, True))
+        for key in ("thinking", "protection"):
+            with self.assertRaises(ValueError):
+                chat_options(dict(req, **{key: "false"}))
+        self.assertEqual(chat_options(dict(req, thinking=False)), (True, False, True))
+        self.assertEqual(chat_options(dict(req, protection=False)), (True, True, False))
+        self.assertEqual(chat_options(dict(req, models=["v6"])), (True, False, True))
+        self.assertEqual(chat_options(dict(req, models=["v5", "v6"])), (False, False, False))
+        with self.assertRaises(ValueError):
+            chat_options(dict(req, models=["v7"], thinking=True))
+
     def test_second_listener_cannot_take_over_the_port(self):
         with LocalServer(("127.0.0.1", 0), Handler) as first:
             with self.assertRaises(OSError):

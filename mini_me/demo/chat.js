@@ -3,8 +3,9 @@ const byId = (id) => document.getElementById(id);
 const model = byId("model");
 const message = byId("message");
 const progress = byId("progress");
-const names = {base: "Qwen3-4B", v5: "Mini-Me V5", v6: "Mini-Me V6", v7: "Mini-Me V7"};
-const chats = {base: [], v5: [], v6: [], v7: []};
+const thinking = byId("thinking");
+const protection = byId("protection");
+const chats = Object.fromEntries([...model.options].map(({value}) => [value, []]));
 let busy = false;
 
 async function request(url, options) {
@@ -22,10 +23,16 @@ function render(pending) {
     const article = document.createElement("article");
     article.className = entry.role === "user" ? "mine" : "reply";
     const name = document.createElement("strong");
-    name.textContent = entry.role === "user" ? "你" : names[model.value];
+    name.textContent = entry.role === "user" ? "你" : model.selectedOptions[0].text.split(" · ")[0];
+    article.append(name);
+    if (entry.settings) {
+      const settings = document.createElement("small");
+      settings.textContent = entry.settings;
+      article.append(settings);
+    }
     const text = document.createElement("p");
     text.textContent = entry.content;
-    article.append(name, text);
+    article.append(text);
     history.append(article);
   }
   history.scrollTop = history.scrollHeight;
@@ -33,6 +40,7 @@ function render(pending) {
 }
 
 model.onchange = () => {
+  byId("thinking-option").hidden = model.value !== "v8";
   message.value = "";
   progress.textContent = "";
   render();
@@ -50,16 +58,17 @@ byId("compose").onsubmit = async (event) => {
   const key = model.value;
   const entries = chats[key];
   const turn = {role: "user", content: message.value.trim()};
-  const messages = [...entries.slice(-14), turn];
+  const messages = [...entries.slice(-14), turn].map(({role, content}) => ({role, content}));
+  const options = {thinking: key === "v8" && thinking.checked, protection: protection.checked};
   busy = true;
-  byId("send").disabled = model.disabled = message.disabled = true;
+  byId("send").disabled = model.disabled = message.disabled = thinking.disabled = protection.disabled = true;
   render(turn);
   progress.textContent = "提交到本机…";
   try {
     const {id} = await request("/api/generate", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({models: [key], messages, mode: "chat"}),
+      body: JSON.stringify({models: [key], messages, mode: "chat", ...options}),
     });
     for (;;) {
       const job = await request("/api/job/" + id);
@@ -68,7 +77,13 @@ byId("compose").onsubmit = async (event) => {
       if (!job.running) {
         const answer = job.answers[key];
         if (!answer?.text.trim()) throw Error("模型返回了空消息，请重新发送。");
-        entries.push(turn, {role: "assistant", content: answer.text});
+        const settings = [
+          job.thinking ? "Thinking" : "直接回答",
+          job.protection ? "复读保护开" : "复读保护关",
+          answer.status === "budgeted" ? "思考达到上限" : "",
+          answer.retried ? "已重试" : "",
+        ].filter(Boolean).join(" · ");
+        entries.push(turn, {role: "assistant", content: answer.text, settings});
         message.value = "";
         progress.textContent = "已完成 · " + job.seconds + " 秒" +
           (answer.retried ? " · 已重新生成" : "") +
@@ -83,7 +98,7 @@ byId("compose").onsubmit = async (event) => {
     progress.textContent = error.message;
   } finally {
     busy = false;
-    byId("send").disabled = model.disabled = message.disabled = false;
+    byId("send").disabled = model.disabled = message.disabled = thinking.disabled = protection.disabled = false;
     render();
     message.focus();
   }
@@ -100,7 +115,8 @@ message.onkeydown = (event) => {
   try {
     const {models} = await request("/api/status");
     for (const option of model.options) option.disabled = !models.includes(option.value);
-    model.value = models.includes("v6") ? "v6" : ([...model.options].find((option) => !option.disabled)?.value || "");
+    model.value = ["v8", "v6", "base", "v7", "v5"].find((key) => models.includes(key)) || "";
+    byId("thinking-option").hidden = model.value !== "v8";
     byId("send").disabled = !model.value;
     progress.textContent = model.value ? "本机已连接" : "本地模型尚未就绪";
     message.focus();

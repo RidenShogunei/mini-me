@@ -79,7 +79,7 @@ def chunks(prompts, max_new):
 
 def decode(model, tok, prompts, max_new, *, logits_processor=None, sample=False, stopping_criteria=None):
     import torch
-    from transformers import GenerationConfig
+    from transformers import GenerationConfig, __version__
 
     width = max(map(len, prompts))
     pad, eos = tok.pad_token_id, tok.eos_token_id
@@ -88,9 +88,11 @@ def decode(model, tok, prompts, max_new, *, logits_processor=None, sample=False,
     config = GenerationConfig(pad_token_id=pad, eos_token_id=list(dict.fromkeys([eos, pad])),
                               do_sample=sample, max_new_tokens=max_new, use_cache=True,
                               **({"temperature": 0.7, "top_p": 1.0, "top_k": 0} if sample else {}))
+    # Transformers 5 removes the use_model_defaults keyword.
+    defaults = {"use_model_defaults": False} if __version__.startswith("4.") else {}
     output = model.generate(input_ids=torch.tensor(ids, device=model.device),
                             attention_mask=torch.tensor(masks, device=model.device),
-                            generation_config=config, use_model_defaults=False,
+                            generation_config=config, **defaults,
                             logits_processor=logits_processor, stopping_criteria=stopping_criteria)
     replies = []
     for seq in output[:, width:].tolist():

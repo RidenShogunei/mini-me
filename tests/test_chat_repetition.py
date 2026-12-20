@@ -7,6 +7,39 @@ from mini_me.demo.repetition import (
 
 
 class RepetitionTests(unittest.TestCase):
+    def test_disabled_protection_skips_repeat_detection(self):
+        result = {"text": "需要仔细核对，" * 4, "ended": True}
+        with patch("mini_me.demo.repetition.decode", return_value=[result]) as generate:
+            self.assertIs(chat_reply(None, None, [1], 192, Mock(), protection=False), result)
+            self.assertEqual(generate.call_count, 1)
+            self.assertNotIn("stopping_criteria", generate.call_args.kwargs)
+
+    def test_thinking_retries_on_visible_loop_only(self):
+        phrase = "把桌上的资料收进纸箱，" * 4
+        with patch("mini_me.demo.repetition.brief_decode", side_effect=[
+                {"text": phrase, "ended": False}, {"text": "那先整理吧", "ended": True}]) as run, patch(
+                    "mini_me.demo.repetition.ReplyPenalty"):
+            result = chat_reply(None, None, [1], 768, Mock(), thinking=True)
+            self.assertEqual(result["text"], "那先整理吧")
+            self.assertTrue(result["retried"])
+            self.assertEqual(run.call_count, 2)
+
+    def test_thinking_stop_ignores_private_prefix(self):
+        tok = Mock()
+        ids = Mock(shape=(1, 9))
+        ids.__getitem__ = Mock(return_value=Mock())
+        stop = StopLoop(tok, 1, thinking=True)
+        phrase = "把桌上的资料收进纸箱，" * 4
+        tok.decode.return_value = phrase + "</think>好的"
+        self.assertFalse(stop(ids, None))
+        tok.decode.return_value = "整理</think>" + phrase
+        self.assertTrue(stop(ids, None))
+
+    def test_direct_chat_never_returns_thinking_markup(self):
+        with patch("mini_me.demo.repetition.decode", return_value=[{"text": "草稿</think>回答"}]):
+            with self.assertRaises(ValueError):
+                chat_reply(None, None, [1], 192, Mock(), protection=False)
+
     def test_recurring_endings_trigger_retry_but_parallel_openings_do_not(self):
         self.assertFalse(repeated_ending("我先去找一个合适的箱子，我先去找一个合适的架子，我先去找一个合适的房间"))
         text = "我还没想好放在哪里，桌上太乱，确实还没想好放在哪里了，等一等，还是还没想好放在哪里"

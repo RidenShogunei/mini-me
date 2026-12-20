@@ -3,6 +3,7 @@
 import re
 from difflib import SequenceMatcher
 
+from mini_me.demo.qwen35 import brief_decode
 from mini_me.sft.compare import decode
 
 
@@ -28,16 +29,21 @@ def loop_boundary(text):
 class StopLoop:
     """Check the generated suffix of a single chat every eight tokens."""
 
-    def __init__(self, tok, prefix_length):
+    def __init__(self, tok, prefix_length, *, thinking=False):
         self.tok = tok
         self.prefix_length = prefix_length
+        self.thinking = thinking
+        self.stopped = False
 
     def __call__(self, input_ids, scores, **kwargs):
         if (input_ids.shape[1] - self.prefix_length) % 8:
             return False
         text = self.tok.decode(input_ids[0, self.prefix_length:].tolist(),
-                               skip_special_tokens=True, clean_up_tokenization_spaces=False)
-        return loop_boundary(text) is not None
+                               skip_special_tokens=False, clean_up_tokenization_spaces=False)
+        if self.thinking:
+            text = text.partition("</think>")[2]
+        self.stopped = loop_boundary(text) is not None
+        return self.stopped
 
 
 class ReplyPenalty:
@@ -95,16 +101,29 @@ def repeated_ending(text):
                for i, tail in enumerate(tails))
 
 
-def chat_reply(model, tok, ids, max_new, update, previous="", *, sample=False):
-    options = dict(sample=sample, stopping_criteria=[StopLoop(tok, len(ids))])
-    answer = decode(model, tok, [ids], max_new, **options)[0]
-    if (loop_boundary(answer["text"]) is None and not copied_reply(answer["text"], previous)
-            and not repeated_ending(answer["text"])):
+def chat_reply(model, tok, ids, max_new, update, previous="", *, sample=False,
+               thinking=False, protection=True):
+    def generate(**options):
+        if protection:
+            options["stopping_criteria"] = [StopLoop(tok, len(ids), thinking=thinking)]
+        if thinking:
+            result = brief_decode(model, tok, ids, **options)
+            if not result["text"]:
+                raise ValueError("思考未正常结束，消息已保留。请重发或关闭 Thinking 后重试。")
+            return result
+        result = decode(model, tok, [ids], max_new, sample=sample, **options)[0]
+        if any(tag in result["text"] for tag in ("<think>", "</think>")):
+            raise ValueError("回复格式异常，消息已保留，请重新发送。")
+        return result
+
+    answer = generate()
+    if not protection or (loop_boundary(answer["text"]) is None
+                          and not copied_reply(answer["text"], previous)
+                          and not repeated_ending(answer["text"])):
         return answer
     update(stage="检测到重复，重新生成")
     previous_ids = tok.encode(previous, add_special_tokens=False) if previous else ()
-    revised = decode(model, tok, [ids], max_new, **options,
-                     logits_processor=[ReplyPenalty(len(ids), previous_ids)])[0]
+    revised = generate(logits_processor=[ReplyPenalty(len(ids), previous_ids)])
     boundary = loop_boundary(revised["text"])
     if boundary is not None:
         revised["text"] = revised["text"][:boundary].rstrip("，,；; \n")

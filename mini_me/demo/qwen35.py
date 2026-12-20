@@ -1,4 +1,4 @@
-"""Opt-in Qwen3.5 prompt for short conversational judgments."""
+"""Qwen3.5 prompt for short conversational judgments."""
 
 from mini_me.demo.thinking_parser import parse_thinking_output
 
@@ -76,23 +76,32 @@ def brief_result(text, *, ended):
     return status, answer
 
 
-def brief_reply(model, tokenizer, messages, *, bounded=False):
-    """Run one local text-only turn with an already loaded Qwen3.5-4B on CUDA."""
+def brief_decode(model, tokenizer, ids, *, bounded=True, stopping_criteria=None, logits_processor=None):
+    """Decode one prepared prompt. Only the visible reply can enter chat history."""
     import torch
 
-    ids = brief_prompt(tokenizer, messages)
     inputs = torch.tensor([ids], device=model.device)
     options = brief_options(tokenizer, len(ids), bounded=bounded)
+    if logits_processor:
+        options["logits_processor"][:0] = logits_processor
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-        output = model.generate(input_ids=inputs, attention_mask=torch.ones_like(inputs), **options)
+        output = model.generate(input_ids=inputs, attention_mask=torch.ones_like(inputs),
+                                stopping_criteria=stopping_criteria, **options)
     tokens = output[0, len(ids):].tolist()
     ended = bool(tokens and tokens[-1] in options["generation_config"].eos_token_id)
     if ended:
         tokens.pop()
     text = tokenizer.decode(tokens, skip_special_tokens=False)
-    status, answer = brief_result(text, ended=ended)
+    stopped = any(rule.stopped for rule in stopping_criteria or ())
+    status, answer = brief_result(text, ended=ended or stopped)
     if bounded and status == "complete":
         flags = options["logits_processor"][-1].intervened
         if flags is not None and flags[0].item():
             status = "budgeted"
-    return status, answer
+    return dict(status=status, text=answer, ended=ended, generated_tokens=len(tokens))
+
+
+def brief_reply(model, tokenizer, messages, *, bounded=False):
+    """Run one local text-only turn with an already loaded Qwen3.5-4B on CUDA."""
+    result = brief_decode(model, tokenizer, brief_prompt(tokenizer, messages), bounded=bounded)
+    return result["status"], result["text"]

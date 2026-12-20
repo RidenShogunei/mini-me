@@ -43,6 +43,7 @@ class PairTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         import torch
+        import transformers
 
         model = SimpleNamespace(device="cpu", generate=Mock(return_value=torch.tensor([[1, 3, 2]])))
         tok = SimpleNamespace(pad_token_id=0, eos_token_id=2, decode=lambda ids, **kw: str(ids))
@@ -51,7 +52,10 @@ class PairTests(unittest.TestCase):
         cfg = args["generation_config"]
         self.assertTrue(cfg.do_sample)
         self.assertEqual((cfg.temperature, cfg.top_p, cfg.top_k), (0.7, 1.0, 0))
-        self.assertFalse(args["use_model_defaults"])
+        if transformers.__version__.startswith("4."):
+            self.assertFalse(args["use_model_defaults"])
+        else:
+            self.assertNotIn("use_model_defaults", args)
 
     def test_selection_excludes_eos_and_uses_equal_answer_weight(self):
         # Each judgment receives a matched and a mismatched prompt. Style has no match.

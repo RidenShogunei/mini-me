@@ -1,6 +1,7 @@
 """Serve the local model workbench on loopback. Models load on first generation."""
 
 import argparse
+import gc
 import json
 import os
 import secrets
@@ -13,12 +14,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from mini_me.clean.pipeline import _digest
+from mini_me.demo.qwen35 import brief_prompt
 from mini_me.demo.repetition import chat_reply, repair_history
 from mini_me.sft.compare import decode, read
-from mini_me.sft.preflight import tokenizer
+from mini_me.sft.preflight import tokenizer, tokenizer_id
 
 HERE = Path(__file__).resolve().parent
-MODELS = {"v5": "qlora-high", "v6": "qlora-v6", "v7": "qlora-v7"}
+MODELS = {"v5": "qlora-high", "v6": "qlora-v6", "v7": "qlora-v7", "v8": "qlora-v8"}
+V8_ROLE = ("你是对话中原先的回复者。请用自然的中文口语直接接对方最后一句，优先回应最新条件，通常一两句话就够。"
+           "只根据对话和记录说自己的具体经历、近况、计划或承诺。分清自己和别人、过去和现在。"
+           "有冲突先核实，没依据就别编，不要代替对方说话。不要解释自己的回答。")
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -32,7 +37,7 @@ class LocalServer(ThreadingHTTPServer):
 
 def validate_request(payload, available):
     models, messages = payload["models"], payload["messages"]
-    if not isinstance(models, list) or models not in (["base"], ["v5"], ["v6"], ["v7"], ["v5", "v6"]):
+    if models != ["v5", "v6"] and models not in [[name] for name in ("base", *MODELS)]:
         raise ValueError("请选择模型")
     if any(name not in available for name in models):
         raise ValueError("所选权重尚未就绪")
@@ -41,34 +46,74 @@ def validate_request(payload, available):
     for i, message in enumerate(messages):
         if (not isinstance(message, dict) or message.get("role") != ("user", "assistant")[i % 2]
                 or not isinstance(message.get("content"), str) or not message["content"].strip()
-                or len(message["content"]) > 24000 or "<|" in message["content"]):
+                or len(message["content"]) > 24000
+                or any(tag in message["content"] for tag in ("<|", "<think>", "</think>"))):
             raise ValueError("消息内容或角色无效")
     return models, messages
+
+
+def chat_options(payload):
+    models = payload["models"]
+    mode = payload.get("mode", "chat" if len(models) == 1 else "evaluation")
+    chat = mode == "chat"
+    if mode not in ("chat", "evaluation") or (chat and len(models) != 1):
+        raise ValueError("请选择有效的对话模式")
+    thinking = payload.get("thinking", chat and models == ["v8"])
+    protection = payload.get("protection", chat)
+    if not isinstance(thinking, bool) or not isinstance(protection, bool):
+        raise ValueError("聊天开关必须为布尔值")
+    if (thinking and models != ["v8"]) or (not chat and (thinking or protection)):
+        raise ValueError("所选模式不支持此聊天设置")
+    return chat, thinking, protection
+
+
+def prompt_ids(tok, messages, *, v8, thinking, protection):
+    prompt = repair_history(messages) if protection else messages
+    if v8:
+        role = V8_ROLE
+        if prompt[0]["role"] == "system":
+            role += "\n" + prompt[0]["content"]
+            prompt = prompt[1:]
+        prompt = [dict(role="system", content=role), *prompt]
+    if thinking:
+        return brief_prompt(tok, prompt)
+    encoded = tok.apply_chat_template(prompt, tokenize=True, add_generation_prompt=True,
+                                      enable_thinking=False)
+    return encoded if isinstance(encoded, list) else encoded["input_ids"]
 
 
 class Engine:
     def __init__(self, root):
         self.root = root
+        self.v8_base = root.parent / "base-check" / "models" / "Qwen3.5-4B"
+        self.base = None
         self.guard = threading.Lock()
         self.job = {}
         self.model = self.tok = None
 
     def available(self):
-        base = ["base"] if (self.root / "Qwen3-4B" / "config.json").is_file() else []
-        return base + [name for name, folder in MODELS.items()
-                if (self.root / folder / "run.json").is_file()]
+        ready = ["base"] if (self.root / "Qwen3-4B" / "config.json").is_file() else []
+        for name, folder in MODELS.items():
+            if not ((self.v8_base / "config.json").is_file() if name == "v8" else "base" in ready):
+                continue
+            if all((self.root / folder / file).is_file() for file in
+                   ("run.json", "adapter_config.json", "adapter_model.safetensors")):
+                ready.append(name)
+        return ready
 
     def start(self, payload):
         models, messages = validate_request(payload, self.available())
-        chat = payload.get("mode", "chat" if len(models) == 1 else "evaluation") == "chat"
+        chat, thinking, protection = chat_options(payload)
         with self.guard:
             if self.job.get("running"):
                 raise ValueError("已有生成任务正在运行")
             self.started = time.monotonic()
             self.job = dict(id=secrets.token_hex(12), running=True, stage="排队",
-                            answers={}, seconds=0, events=[{"stage": "排队", "elapsed": 0}])
+                            answers={}, seconds=0, thinking=thinking, protection=protection,
+                            events=[{"stage": "排队", "elapsed": 0}])
             job_id = self.job["id"]
-        threading.Thread(target=self.generate, args=(models, messages, chat), daemon=True).start()
+        threading.Thread(target=self.generate, args=(models, messages, chat, thinking, protection),
+                         daemon=True).start()
         return job_id
 
     def update(self, **values):
@@ -78,30 +123,40 @@ class Engine:
                 self.job["events"] = [*self.job["events"], event]
             self.job.update(values)
 
-    def generate(self, models, messages, chat):
+    def generate(self, models, messages, chat, thinking, protection):
         started = time.monotonic()
         answers = {}
         try:
             from peft import PeftModel
             import torch
             from mini_me.sft.adapter import quantized
+            v8 = models == ["v8"]
+            base = self.v8_base if v8 else self.root / "Qwen3-4B"
+            if self.base != base:
+                if self.model is not None:
+                    self.update(stage="释放上一基座的显存")
+                    self.model = None
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                self.base, self.tok = base, None
             self.update(stage="加载分词器")
-            base = self.root / "Qwen3-4B"
             self.tok = self.tok or tokenizer(base)
-            prompt = repair_history(messages) if chat else messages
-            ids = self.tok.apply_chat_template(prompt, tokenize=True, add_generation_prompt=True,
-                                                enable_thinking=False)
-            if len(ids) + 192 > 4096:
-                raise ValueError("前文超过窗口。请缩短对话并为回复预留 192 个 token。")
+            ids = prompt_ids(self.tok, messages, v8=v8, thinking=thinking, protection=protection)
+            budget = 768 if thinking else 192
+            if len(ids) + budget > 4096:
+                raise ValueError(f"前文超过窗口。请缩短对话并为回复预留 {budget} 个 token。")
             self.update(tokens=len(ids))
             if self.model is None:
-                self.update(stage="加载 Qwen3-4B 基座")
+                self.update(stage=f"加载 {base.name} 基座")
                 self.model = quantized(base)
             for name in models:
                 if name != "base" and name not in getattr(self.model, "peft_config", {}):
                     path = self.root / MODELS[name]
                     self.update(stage="校验 " + name.upper() + " 权重")
                     manifest = read(path / "run.json")
+                    if v8 and (manifest["tokenizer"] != tokenizer_id(base)
+                               or manifest["base"]["config.json"] != _digest(base / "config.json")):
+                        raise ValueError("V8 基座配置或分词器不匹配")
                     if any(_digest(path / file) != manifest[key] for file, key in
                            [("adapter_model.safetensors", "adapter"), ("adapter_config.json", "adapter_config")]):
                         raise ValueError("适配器校验失败")
@@ -117,13 +172,14 @@ class Engine:
                 elif isinstance(self.model, PeftModel):
                     scope = self.model.disable_adapter()
                 self.model.eval()
-                self.update(stage="生成 " + name.upper() + " 回答")
+                self.update(stage="V8 正在思考并生成回复" if thinking else "生成 " + name.upper() + " 回答")
                 with scope, torch.inference_mode(), torch.autocast("cuda", dtype=(
                         torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)):
                     if chat:
-                        previous = prompt[-2]["content"] if len(prompt) > 2 else ""
-                        answers[name] = chat_reply(self.model, self.tok, ids, 192, self.update,
-                                                   previous, sample=name in ("v6", "v7"))
+                        previous = messages[-2]["content"] if len(messages) > 2 else ""
+                        answers[name] = chat_reply(self.model, self.tok, ids, budget, self.update,
+                                                   previous, sample=name in ("v6", "v7", "v8"),
+                                                   thinking=thinking, protection=protection)
                     else:
                         answers[name] = decode(self.model, self.tok, [ids], 192)[0]
                 self.update(answers=dict(answers))
@@ -158,7 +214,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {})
         engine = self.server.engine
         if self.path == "/api/status":
-            return self.send(200, dict(app="mini-me", models=engine.available(), chat="/chat"))
+            return self.send(200, dict(app="mini-me", models=engine.available(), chat="/chat",
+                                       chat_options=True))
         if self.path == "/api/examples":
             path = engine.root / "context-v6" / "examples.json"
             return self.send(200, read(path) if path.is_file() else [])
@@ -208,7 +265,7 @@ def main():
                 status = json.load(resp)
             if status.get("app") != "mini-me":
                 raise RuntimeError("端口已被其他程序使用")
-            if status.get("chat") == "/chat":
+            if status.get("chat_options"):
                 if args.open:
                     webbrowser.open(url + "/chat")
                 return
