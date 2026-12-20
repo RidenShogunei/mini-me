@@ -10,8 +10,10 @@ from unittest.mock import patch
 
 from mini_me.clean.pipeline import _digest
 from mini_me.sft.exercises import exercises
+from mini_me.sft.multiturn import fitted_prompt
 from mini_me.sft.preflight import encode, tokenizer
-from mini_me.sft.v7 import select, validate_splits, verify
+from mini_me.sft.v7 import reencode, select, validate_splits, verify
+from test_sft_preflight import CharTokenizer
 
 
 def sample(ref, question, answer):
@@ -20,6 +22,31 @@ def sample(ref, question, answer):
 
 
 class V7Tests(unittest.TestCase):
+    def test_reencode_keeps_partitions_and_source_provenance(self):
+        parts = {s: [sample("wechat:" + s, s, "短答")] for s in ("train", "validation", "test")}
+        report = dict(splits={s: {"rows": 1} for s in parts},
+                      recipe=dict(tokenizer="before", labels_sha256="original"))
+        data = reencode(parts, report, CharTokenizer(), 512, "after")
+        self.assertEqual(set(data), {"train", "validation"})
+        self.assertEqual(report["splits"]["test"]["supervised_tokens"], 3)
+        self.assertEqual(report["recipe"]["source_tokenizer"], "before")
+        self.assertEqual(report["recipe"]["source_labels_sha256"], "original")
+        self.assertEqual(report["recipe"]["tokenizer"], "after")
+        self.assertEqual(report["recipe"]["categories"]["wechat"]["rows"], 1)
+        parts["train"][0]["completion"][0]["reasoning_content"] = "不应给个人样本补写"
+        with self.assertRaisesRegex(ValueError, "样本类型"):
+            reencode(parts, report, CharTokenizer(), 512, "after")
+
+    def test_prompt_length_uses_ids_in_tokenizer_mapping(self):
+        class MappingTokenizer:
+            def apply_chat_template(self, *args, **kwargs):
+                return {"input_ids": [0] * 20}
+
+        prior = [dict(role="user", content="问题"), dict(role="assistant", content="回答")]
+        latest = [dict(role="user", content="然后呢")]
+        self.assertEqual(fitted_prompt(MappingTokenizer(), prior, latest, 531), latest)
+        self.assertEqual(fitted_prompt(MappingTokenizer(), prior, latest, 532), prior + latest)
+
     @unittest.skipUnless(os.getenv("MINIME_QWEN35"), "需要本地 Qwen3.5 模板")
     def test_prefilled_open_is_never_a_label(self):
         tok = tokenizer(os.environ["MINIME_QWEN35"])
