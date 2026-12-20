@@ -1,0 +1,7 @@
+# Python 3.11, use the existing V8 environment (Transformers 5.5.4) for generation.
+# CPU retrieval uses Python's SQLite FTS5 build and jieba.
+jieba==0.42.1
+# Optional D ranking engine and the measurement runner.
+numpy==2.4.6
+psutil==7.2.2
+transformers==5.5.4
