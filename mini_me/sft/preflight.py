@@ -46,8 +46,14 @@ def encode(tok, prompt, answer, limit, *, reasoning=None):
         if not reasoning.strip():
             raise ValueError("思考内容为空")
         final["reasoning_content"] = reasoning
-        target_text = f"<think>\n{reasoning}\n</think>\n\n{answer}"
     prefix = _render(tok, prompt, True, thinking)
+    if thinking:
+        header = "<|im_start|>assistant\n"
+        opening = "<think>\n"
+        prefilled = prefix.endswith(header + opening)
+        if not prefilled and not prefix.endswith(header):
+            raise ValueError("未知的思考起始模板")
+        target_text = ("" if prefilled else opening) + f"{reasoning}\n</think>\n\n{answer}"
     complete = _render(tok, prompt + [final], False, thinking)
     expected = prefix + target_text + tok.eos_token
     if complete not in (expected, expected + "\n"):
@@ -63,8 +69,8 @@ def encode(tok, prompt, answer, limit, *, reasoning=None):
         raise ValueError("监督区域未精确覆盖最终回复和结束标记")
     if thinking:
         start, end = [tok.convert_tokens_to_ids(t) for t in ("<think>", "</think>")]
-        if (start == end or target[0] != start or target.count(start) != 1
-                or target.count(end) != 1 or not prefix.endswith("<|im_start|>assistant\n")):
+        if (start == end or target.count(start) != int(not prefilled)
+                or (not prefilled and target[0] != start) or target.count(end) != 1):
             raise ValueError("未正确监督 Qwen3 思考边界")
     return {"input_ids": ids, "attention_mask": [1] * len(ids),
             "labels": [-100] * len(before) + target}

@@ -29,6 +29,7 @@ def settings(argv=None):
     recipe = p.add_mutually_exclusive_group()
     recipe.add_argument("--judgment-percent", type=int, help="只对训练分区重新抽样，默认沿用原样本")
     recipe.add_argument("--v7", type=Path, help="核验并使用混合模板快照")
+    p.add_argument("--source-model", type=Path, help="先用原分词器核验 V7，再用目标模板重新编码")
     p.add_argument("--learning-rate", type=float, default=1e-4)
     p.add_argument("--execute", action="store_true", help="显式启动一次训练")
     return p.parse_args(argv)
@@ -89,7 +90,7 @@ def trainer(model, tok, data, work, *, cpu=False, learning_rate=1e-4):
 
     def collator(rows):
         batch = pad(rows)
-        return completion_batch(batch) if model.config.model_type == "qwen3" else batch
+        return completion_batch(batch) if model.config.model_type in {"qwen3", "qwen3_5_text"} else batch
 
     return Trainer(model=model, args=args, train_dataset=data["train"], eval_dataset=data["validation"],
                    data_collator=collator, processing_class=tok)
@@ -103,6 +104,21 @@ def quantized(path, *, training=False):
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                                bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=dtype)
+    family = json.loads((Path(path) / "config.json").read_text("utf8"))["model_type"]
+    if family == "qwen3_5":
+        from transformers import Qwen3_5ForCausalLM
+        model, info = Qwen3_5ForCausalLM.from_pretrained(
+            path, local_files_only=True, trust_remote_code=False, use_safetensors=True,
+            quantization_config=quant, device_map={"": 0}, dtype=dtype,
+            output_loading_info=True, attn_implementation="sdpa")
+        if info["missing_keys"] or info["mismatched_keys"]:
+            raise ValueError("文本模型权重不完整")
+        # Keep tied embedding/output weights in BF16 on 8 GiB cards.
+        model.requires_grad_(False)
+        model.config.use_cache = False
+        if training:
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        return model
     model = AutoModelForCausalLM.from_pretrained(
         path, local_files_only=True, trust_remote_code=False, use_safetensors=True,
         quantization_config=quant, device_map={"": 0}, dtype=dtype)
@@ -121,7 +137,7 @@ def _verify(args, tok):
     if args.v7:
         from .v7 import verify
         report, data = verify(args.v7, pool, policy, args.samples, args.context, tok,
-                              args.limit, tokenizer_id(args.model))
+                              args.limit, tokenizer_id(args.model), source_model=args.source_model)
     else:
         report, data = check(pool, policy, args.samples, tok, args.limit, context=args.context)
     if args.judgment_percent is not None:
@@ -137,6 +153,8 @@ def _verify(args, tok):
 
 def main(argv=None):
     args = settings(argv)
+    if args.source_model and not args.v7:
+        raise ValueError("指定源分词器时必须提供 V7 快照")
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
         raise ValueError("学习率应为有限正数")
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false")

@@ -20,6 +20,21 @@ def sample(ref, question, answer):
 
 
 class V7Tests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("MINIME_QWEN35"), "需要本地 Qwen3.5 模板")
+    def test_prefilled_open_is_never_a_label(self):
+        tok = tokenizer(os.environ["MINIME_QWEN35"])
+        prompt = [dict(role="user", content="改成明天吗？")]
+        for reason in (None, "按最新通知。"):
+            data = encode(tok, prompt, "明天。", 512, reasoning=reason)
+            prefix = tok.apply_chat_template(prompt, tokenize=False, add_generation_prompt=True,
+                                             enable_thinking=reason is not None)
+            n = len(tok.encode(prefix, add_special_tokens=False))
+            self.assertEqual(data["labels"][:n], [-100] * n)
+            expected = reason + "\n</think>\n\n" if reason else ""
+            self.assertEqual(tok.decode(data["labels"][n:]), expected + "明天。" + tok.eos_token)
+            with self.assertRaises(ValueError):
+                encode(tok, prompt, "明天。", len(data["input_ids"]) - 1, reasoning=reason)
+
     def test_no_repetition_or_personal_rationale(self):
         rows = [sample(f"wechat:{i}", f"第{i}次", str(i)) for i in range(24)]
         rows.extend(sample(f"codex:{i}", f"任务{i}", str(i)) for i in range(10))
@@ -72,6 +87,8 @@ class V7Tests(unittest.TestCase):
             data = encode(tok, prompt, "两点见。", 512, reasoning=reason)
             before = tok.apply_chat_template(prompt, add_generation_prompt=True,
                                              enable_thinking=reason is not None)
+            if not isinstance(before, list):
+                before = before["input_ids"]
             self.assertEqual(data["input_ids"][:len(before)], before)
             self.assertEqual(data["labels"][:len(before)], [-100] * len(before))
             prefix = f"<think>\n{reason}\n</think>\n\n" if reason else ""

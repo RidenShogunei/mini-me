@@ -102,9 +102,11 @@ def prepare(pool, policy, samples, context, tok, limit, tok_id):
     return report, data, parts
 
 
-def verify(folder, pool, policy, samples, context, tok, limit, tok_id):
+def verify(folder, pool, policy, samples, context, tok, limit, tok_id, *, source_model=None):
     """Recompute from live approvals. Do not trust labels or targets from disk."""
-    report, data, parts = prepare(pool, policy, samples, context, tok, limit, tok_id)
+    source = tokenizer(source_model) if source_model else tok
+    source_id = tokenizer_id(source_model) if source_model else tok_id
+    report, data, parts = prepare(pool, policy, samples, context, source, limit, source_id)
     saved = json.loads((folder / "manifest.json").read_text("utf8"))
     checksums = saved.pop("checksums")
     if saved != report:
@@ -112,7 +114,40 @@ def verify(folder, pool, policy, samples, context, tok, limit, tok_id):
     for split, rows in parts.items():
         if read_checked(folder / f"{split}.jsonl", checksums[split]) != rows:
             raise ValueError("V7 样本与来源不符")
+    if source_model:
+        data = reencode(parts, report, tok, limit, tok_id)
     return report, data
+
+
+def reencode(parts, report, tok, limit, tok_id):
+    """Retokenize verified rows without reselecting, shortening or resplitting them."""
+    data = {}
+    categories = defaultdict(Counter)
+    for split, rows in parts.items():
+        batches = []
+        for row in rows:
+            final, = row["completion"]
+            source, suffix = row["ref"].split(":", 1)
+            kind = (suffix.split(":")[0] if source == "synthetic" else
+                    "wechat" if source == "wechat" else "history")
+            reason = final.get("reasoning_content")
+            if (reason is not None) != (kind == "thinking"):
+                raise ValueError("思考标签与样本类型不一致")
+            batch = encode(tok, row["prompt"], final["content"], limit, reasoning=reason)
+            batches.append(batch)
+            if split == "train":
+                categories[kind].update(rows=1, tokens=len(batch["input_ids"]),
+                                        supervised_tokens=sum(x != -100 for x in batch["labels"]),
+                                        multiturn=int(len(row["prompt"]) > 1))
+        sizes = [len(b["input_ids"]) for b in batches]
+        report["splits"][split].update(tokens=sum(sizes), max_tokens=max(sizes),
+                                      supervised_tokens=sum(x != -100 for b in batches for x in b["labels"]))
+        if split != "test":
+            data[split] = batches
+    recipe = report["recipe"]
+    recipe.update(source_tokenizer=recipe["tokenizer"], source_labels_sha256=recipe["labels_sha256"],
+                  tokenizer=tok_id, labels_sha256=digest(data["train"]), categories=dict(categories))
+    return data
 
 
 def build(args):

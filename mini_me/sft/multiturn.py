@@ -28,13 +28,17 @@ def read_context(path, index):
 
 def fitted_prompt(tok, prefix, latest, limit, reserve=512):
     """Drop oldest complete exchanges. Budget depends only on the visible prompt."""
+    def fits(messages):
+        encoded = tok.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
+                                          enable_thinking=False)
+        ids = encoded["input_ids"] if hasattr(encoded, "keys") else encoded
+        return len(ids) + reserve <= limit
+
     if prefix:
         prefix = list(prefix)
         while prefix:
             messages = prefix + latest
-            ids = tok.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
-                                          enable_thinking=False)
-            if len(ids) + reserve <= limit:
+            if fits(messages):
                 return messages
             if len(prefix) == 2:
                 # Preserve the person's full earlier reply. Shorten only a long
@@ -43,9 +47,7 @@ def fitted_prompt(tok, prefix, latest, limit, reserve=512):
                 if len(content) > 512:
                     excerpt = content[:256] + "\n〔中段省略〕\n" + content[-256:]
                     messages = [dict(role="user", content=excerpt), prefix[1], *latest]
-                    ids = tok.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
-                                                  enable_thinking=False)
-                    if len(ids) + reserve <= limit:
+                    if fits(messages):
                         return messages
             prefix = prefix[2:]
     return latest
