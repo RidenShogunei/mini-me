@@ -9,12 +9,13 @@ const memoryUse = byId("memory-use");
 const chats = Object.fromEntries([...model.options].map(({value}) => [value, []]));
 let busy = false;
 let memoryEnabled = false;
+let routeId = "";
 let memoryReplaceId = "";
 let editingCard = null;
 let memoryBusy = false;
 let pendingClaims = [];
 
-const memoryFields = ["memory-event", "memory-date", "extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use", "organize", "pending-refresh", "pending-approve", "pending-reject"];
+const memoryFields = ["memory-privacy", "share-once", "memory-event", "memory-date", "extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use", "organize", "pending-refresh", "pending-approve", "pending-reject"];
 
 function setMemoryBusy(disabled) {
   memoryBusy = disabled;
@@ -94,6 +95,7 @@ function paintCards(list, cards, editable) {
         byId("memory-value").value = card.value ?? "";
         memoryReplaceId = card.id ?? "";
         editingCard = card;
+        byId("memory-privacy").value = card.privacy || "private";
         byId("memory-event").value = card.event_id || "";
         byId("memory-event").readOnly = true;
         byId("memory-date").value = card.occurred_at ?
@@ -254,7 +256,7 @@ byId("memory-form").onsubmit = async (event) => {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({action: "save", key, value, replaces,
         event_id: byId("memory-event").value.trim(), entity_id: editingCard?.entity_id || "",
-        privacy: editingCard?.privacy || "private",
+        privacy: byId("memory-privacy").value,
         occurred_at: byId("memory-date").value ? byId("memory-date").valueAsNumber / 86400000 + 719163 : null}),
     });
     paintCards(byId("memory-list"), result.cards, true);
@@ -373,7 +375,15 @@ byId("compose").onsubmit = async (event) => {
   const prior = entries.filter((entry) => !entry.memory);
   const messages = (useMemory ? [turn] : [...prior.slice(-14), turn]).map(({role, content}) => ({role, content}));
   const options = {thinking: key === "v8" && thinking.checked, protection: protection.checked};
-  if (useMemory) options.memory = true;
+  if (useMemory) {
+    options.memory = true;
+    if (byId("share-once").checked && !byId("share-option").hidden) {
+      options.route_id = routeId;
+      options.share_memory = confirm("确认仅本轮发送当前问题和可分享的属性、内容及编号至 " +
+        byId("rank-host").textContent + "？取消将仅在本机作答。");
+    }
+  }
+  byId("share-once").checked = false;
   busy = true;
   byId("send").disabled = model.disabled = message.disabled = thinking.disabled = protection.disabled = true;
   setMemoryBusy(true);
@@ -439,6 +449,9 @@ message.onkeydown = (event) => {
     const models = status.models;
     byId("extract-panel").hidden = !status.extract;
     memoryEnabled = status.memory === true;
+    routeId = status.route_id || "";
+    byId("share-option").hidden = !status.destination;
+    byId("rank-host").textContent = status.destination || "";
     byId("organize").hidden = !status.extract;
     byId("memory").hidden = !memoryEnabled;
     for (const option of model.options) option.disabled = !models.includes(option.value);

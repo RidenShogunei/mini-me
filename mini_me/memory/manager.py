@@ -105,7 +105,7 @@ class MemoryManager:
             raise RuntimeError("projection changed, discard namespace")
         return len(cards)
 
-    async def lookup(self, question, *, scope, subject, day):
+    async def lookup(self, question, *, scope, subject, day, limit=3):
         if not scope or not subject or not question.strip() or type(day) is not int:
             return Evidence()
         ids = ()
@@ -122,4 +122,4 @@ class MemoryManager:
         if revision != self.store.version():
             return Evidence()
         return self.search.lookup(question, scope=scope, subject=subject, day=day,
-                                  dense=self.search.encoder is not None, graph_ids=ids)
+                                  dense=self.search.encoder is not None, graph_ids=ids, limit=limit)
