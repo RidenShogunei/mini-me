@@ -1,0 +1,2 @@
+# Optional graph projection for synthetic experiments. Configure the client explicitly.
+graphiti-core==0.28.2

@@ -28,7 +28,7 @@ def answer(engine, model, tok, question, *, scope, subject, day, key=None):
                        thinking=True, protection=True)
     if revision != engine.store.version():
         return Evidence().guard(""), []
-    return packet.guard(reply["text"]), [c.source for c in packet.cards]
+    return packet.guard(reply["text"]), list(dict.fromkeys(c.source for c in packet.cards))
 
 
 def main():

@@ -96,7 +96,8 @@ class Search:
         self.cache[stamp] = self.index, self.cards, self.conflicts, self.matrix
         self.snapshot = stamp
 
-    def lookup(self, question, *, scope, subject, day, dense=False, threshold=0.64):
+    def lookup(self, question, *, scope, subject, day, dense=False, threshold=0.64,
+               graph_ids=()):
         if not subject or not scope:
             return Evidence()
         self.prepare(scope, subject, day)
@@ -110,6 +111,11 @@ class Search:
             "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY rank,rowid LIMIT 20",
             (" OR ".join('"' + w + '"' for w in words),))] if words else []
         ranks = [exact[:20], lexical]
+        if graph_ids and not exact:
+            # Never pass graph text into prompts. Resolve against this visible snapshot.
+            visible = {c.id: i for i, c in self.cards.items()}
+            ranks.append(list(dict.fromkeys(visible[cid] for cid in graph_ids
+                                            if cid in visible))[:20])
         if dense:
             import numpy as np
             scores = self.matrix @ self.encoder.encode([question], query=True)[0]
@@ -119,14 +125,14 @@ class Search:
         for route in ranks:
             for n, rid in enumerate(route, 1):
                 votes[rid] += 1 / (60 + n)
-        chosen, seen = [], set()
+        # visible() already resolves duplicates by attribute. One source may
+        # establish several distinct attributes in the same sentence.
+        chosen = []
         for rid, _ in votes.most_common(10):
             card = self.cards[rid]
             if exact and rid not in exact:
                 continue
-            if card.source not in seen:
-                chosen.append(card)
-                seen.add(card.source)
+            chosen.append(card)
             if len(chosen) == 3:
                 break
         if self.snapshot[0] != self.store.version():
