@@ -23,6 +23,9 @@ class RouteTests(unittest.TestCase):
         names = ["青石", "青石湖"]
         self.assertEqual(mentioned_values("在青石湖", names), {"青石湖"})
         self.assertEqual(mentioned_values("青石与青石湖", names), set(names))
+        self.assertFalse(mentioned_values("在青石湖带什么装备", ["青石"]))
+        self.assertFalse(mentioned_values("我在青石与白石湖带什么装备", names))
+        self.assertEqual(mentioned_values("在和平湖带什么装备", ["和平湖"]), {"和平湖"})
 
     def test_disabled_or_wrong_mode(self):
         engine = Engine(Path("."))
@@ -101,7 +104,7 @@ class WorkspaceTests(unittest.TestCase):
                            ("比赛/地点", "青石"), ("比赛/装备", "球鞋")]:
             w.request(dict(action="save", key=key, value=value))
         q = dict(action="query", question="在青石湖带什么装备")
-        for prefix in ("同事", "你的朋友", "小明", "你知道同事", "我同学"):
+        for prefix in ("同事", "你的朋友", "小明", "你知道同事", "我同学", "你的领导"):
             self.assertFalse(w.recall(prefix + q["question"]).cards)
         self.assertIsNone(w.backend)
         answer = w.request(q)
@@ -114,6 +117,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsNone(w.backend)
         self.assertFalse(w.request(q)["cards"])
         self.assertEqual(w.backend is not None, graph)
+        place = next(c for c in w.request(dict(action="list"))["cards"] if c["value"] == "青石湖")
+        w.request(dict(action="revoke", id=place["id"]))
+        for prefix in ("", "我", "你", "本人"):
+            self.assertFalse(w.recall(prefix + q["question"]).cards)
+        self.assertFalse(w.recall("我在白石湖带什么装备").cards)
+        self.assertEqual([c.value for c in w.recall("我在青石要带什么装备").cards], ["球鞋"])
 
     def test_lexical_topics(self):
         self.check_topics(False)

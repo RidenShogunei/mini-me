@@ -40,6 +40,7 @@ class LocalGraphTest(unittest.IsolatedAsyncioTestCase):
             await graph.add_triplet(subject, e2, room)
             await graph.add_triplet(subject, e2, room)
             await graph.add_triplet(other, e3, ball)
+            self.assertEqual(await graph.search("在游泳池的班级", group_ids=["g-a"]), [])
             for key, value in [("周末/爱好", "游泳池"), ("周末/班级", "二班")]:
                 target = node("g-a", "Value", value)
                 await graph.add_triplet(subject, edge("g-a", key, key, subject, target), target)

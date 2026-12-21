@@ -47,19 +47,19 @@ def resolve(question, aliases):
     return None
 
 
+_AT = re.compile(r"^(?:我|你|本人)?在")
+
+
 def personal_question(question, cards):
     """The workbench has one owner, no directory of authorized third parties."""
     q = question.strip().rstrip("？?。 ")
     if not q or re.search(r"朋友|同事|同学|家人|邻居|同伴|父母|爸爸|妈妈|室友|"
-                          r"同桌|同僚|队友|别人|(?<!吉)他|她|你们|我们|谁的|知道|觉得", q):
+                          r"同桌|同僚|队友|领导|上司|老板|别人|(?<!吉)他|她|你们|我们|谁的|知道|觉得", q):
         return False
     if any(q == c.key for c in cards):
         return True
-    # No implicit owner for arbitrary names. Only allow elliptical location
-    # questions when they start with a known, visible value.
-    if q.startswith("在"):
-        return any("/" in c.key and len(c.value) >= 2 and q[1:].startswith(c.value)
-                   for c in cards)
+    if _AT.match(q):
+        return bool(mentioned_values(q, (c.value for c in cards if "/" in c.key)))
     q = re.sub(r"^(?:我|本人)", "你", q)
     return resolve(q, {}) == "本人"
 
@@ -69,6 +69,15 @@ def mentioned_values(question, values):
     names = {v for v in values if len(v) >= 2 and v in question}
     if not names:
         return set()
+    if at := _AT.match(question):
+        # Parse the location independently of the index. A withdrawn or unknown
+        # 青石湖 must never turn into a query about the shorter name 青石.
+        place = re.split(r"(?:需要|应该|要|该)?(?:带|用|穿|准备|拿|选)|的|[，,：:]",
+                         question[at.end():], maxsplit=1)[0].strip()
+        if place in names:
+            return {place}
+        requested = {s.strip() for s in re.split(r"和|与|、|以及", place)}
+        return requested if requested <= names else set()
     pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
     return set(re.findall(pattern, question))
 
@@ -140,11 +149,13 @@ class Search:
         # If an attribute was revoked, never substitute the same key from another event.
         scoped = [c for c in self.cards.values() if "/" in c.key]
         names = mentioned_values(question, (c.value for c in scoped))
+        if scoped and _AT.match(question) and not names:
+            return Evidence()
         topics = {c.key.partition("/")[0] for c in scoped if c.value in names}
         attrs = {c.key.partition("/")[2] for c in self.cards.values()
                  if "/" in c.key and c.key.partition("/")[2] in question}
         explicit_topic = any("/" in self.cards[i].key for i in exact)
-        if topics and not explicit_topic and (attrs or re.match(r"^(?:我|你|本人)?在", question)):
+        if topics and not explicit_topic and (attrs or _AT.match(question)):
             if len(topics) != 1:
                 return Evidence(conflict=True)
             exact = [i for i, c in self.cards.items()

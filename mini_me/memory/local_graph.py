@@ -77,6 +77,8 @@ class LocalGraph:
         if related:
             matched = mentioned_values(question, (row[2] for row in related))
             related = [(group, cid) for group, cid, name in related if name in matched][:20]
+            if not related:
+                return []
         # Qualifying by an anchor is stricter than a global attribute match.
         direct = [] if related else self._all(
             "MATCH (s:Subject)-[f:Fact]->(v:Value) WHERE s.group_id IN $groups "
