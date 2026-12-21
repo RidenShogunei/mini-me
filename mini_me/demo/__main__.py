@@ -292,9 +292,10 @@ def main():
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--memory-dir", type=Path, help="启用个人记忆，指定仓库外的私有目录")
     parser.add_argument("--graph", action="store_true", help="使用本地临时图索引")
+    parser.add_argument("--rewrite-model", help="使用本机模型对难以识别的本人问题提取属性")
     parser.add_argument("--extract-model", help="使用本机 127.0.0.1:11434 的工具调用模型提取候选")
     args = parser.parse_args()
-    if (args.graph or args.extract_model) and not args.memory_dir:
+    if (args.graph or args.extract_model or args.rewrite_model) and not args.memory_dir:
         parser.error("图谱或提取模型需要 --memory-dir")
     if args.memory_dir and (args.memory_dir.resolve().is_relative_to(HERE.parents[1])
                             or (args.memory_dir / "personal.sqlite").is_symlink()):
@@ -323,7 +324,7 @@ def main():
         if args.memory_dir:
             from mini_me.memory.workspace import Workspace
             memory = Workspace(args.memory_dir.resolve(), graph=args.graph,
-                               extract_model=args.extract_model)
+                               extract_model=args.extract_model, rewrite_model=args.rewrite_model)
         try:
             server.engine = Engine(args.root.resolve(), memory)
             print("Mini-Me  " + url, flush=True)
