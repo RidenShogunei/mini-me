@@ -9,3 +9,21 @@ MemoryManager.propose 默认拒绝未经授权的输入。传入 authorized=True
 同一主体和范围内，event_id、entity_id 与属性名共同决定可更正的记录。两次露营用两个 event_id，同一次更正需指定该事件内的旧卡。occurred_at 是实际发生日，recorded 是记录日，均用整数日。工作台使用 Python date.toordinal()。跨事件比较需要可靠日期。
 
 隐私等级为 private、shareable、public。默认仅本人在本机读取，字段本身不授权任何模型外发。旧工作台的提取按钮仍仅供预览，手动保存形成新来源。候选审核和自动整理将在后续工作台中使用独立入口。
+
+## V3.1 个人 CLI
+
+与工作台共用 Workspace。命令只适合有权读取全部个人记忆的本机所有者。不要把直接访问数据库、终端或命令输出的权限交给未授权的外部推理进程。只读命令不更改记忆内容，初次打开会初始化或迁移库。先安装 [工作台依赖](memory-v2.md)。
+
+```powershell
+$dir = "$HOME/Mini-Me-Local/personal"
+python -B -m mini_me.memory.cli --memory-dir $dir list
+python -B -m mini_me.memory.cli --memory-dir $dir query "在青石湖带什么装备"
+python -B -m mini_me.memory.cli --memory-dir $dir timeline --key 城市
+python -B -m mini_me.memory.cli --memory-dir $dir conflicts
+python -B -m mini_me.memory.cli --memory-dir $dir propose --from-file "$HOME/statement.txt" --extract-model MODEL --confirm
+python -B -m mini_me.memory.cli --memory-dir $dir pending
+python -B -m mini_me.memory.cli --memory-dir $dir review ID --approve --confirm
+python -B -m mini_me.memory.cli --memory-dir $dir revoke SOURCE --confirm
+```
+
+query 可加 --day 整数日，timeline 汇总每日生效过且未撤销的记录。propose 仅接受授权的一行本人自述并使用本地提取服务。更新时传 --replaces 旧卡编号，拒绝用 --reject。输出 JSON，失败退出码非零。原合成沙盒入口保持不变。

@@ -135,7 +135,7 @@ class Engine:
             if not isinstance(payload, dict):
                 raise ValueError("记忆请求格式无效")
             result = self.memory.request(payload)
-            if payload.get("action") in ("save", "revoke"):
+            if payload.get("action") in ("save", "revoke", "review"):
                 self.job = {}
             return result
 
@@ -145,6 +145,7 @@ class Engine:
         try:
             if recall:
                 self.update(stage="核对本人记忆")
+                revision = self.memory.version()
                 evidence = self.memory.recall(messages[-1]["content"])
                 if not evidence.cards:
                     self.update(stage="缺少可核实的记忆", memory_count=0,
@@ -212,6 +213,8 @@ class Engine:
                     else:
                         answers[name] = decode(self.model, self.tok, [ids], 192)[0]
                 if recall:
+                    if revision != self.memory.version():
+                        raise ValueError("记忆已变化，请重新查询")
                     answers[name]["text"] = evidence.guard(answers[name]["text"])
                 self.update(answers=dict(answers))
             self.update(stage="已完成")
