@@ -1,2 +1,3 @@
-# Optional graph projection for synthetic experiments. Configure the client explicitly.
+# Local graph projection with Graphiti types.
 graphiti-core==0.28.2
+real-ladybug==0.15.3

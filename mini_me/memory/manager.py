@@ -20,6 +20,7 @@ class MemoryManager:
         self.store = search.store
         self.graph = graph
         self.timeout = timeout
+        self.graph_failed = False
         self._pending = {}
 
     def propose(self, text, *, source, scope, speaker, day, extract, authorized=False):
@@ -85,6 +86,7 @@ class MemoryManager:
         if not scope or not subject or not question.strip() or type(day) is not int:
             return Evidence()
         ids = ()
+        self.graph_failed = False
         revision = self.store.version()
         if self.graph:
             try:
@@ -92,6 +94,7 @@ class MemoryManager:
                     self.graph.candidates(question, scope=scope, subject=subject),
                     timeout=self.timeout)
             except Exception as exc:
+                self.graph_failed = True
                 logging.getLogger(__name__).warning("graph unavailable: %s", type(exc).__name__)
         if revision != self.store.version():
             return Evidence()

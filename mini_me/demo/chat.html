@@ -32,7 +32,39 @@
             <input type="checkbox" role="switch" id="protection" checked>
             复读保护
           </label>
+          <label id="memory-option" hidden>
+            <input type="checkbox" role="switch" id="memory-use">
+            查本人记忆
+          </label>
         </div>
+        <details id="memory" hidden>
+          <summary>本地记忆</summary>
+          <p>仅保存本人确认的资料。用“主题/属性”关联同一件事，例如“露营/地点”和“露营/装备”。查记忆只使用当前问题。</p>
+          <div id="extract-panel" hidden>
+            <label for="report">本人自述（仅发送到本机提取模型）</label>
+            <textarea id="report" maxlength="1500" rows="2"></textarea>
+            <button class="sub" id="extract" type="button">提取候选</button>
+            <ul id="suggestions"></ul>
+          </div>
+          <form id="memory-form">
+            <label for="memory-key">属性名</label>
+            <input id="memory-key" name="key" minlength="2" placeholder="例如 城市 或 露营/地点" maxlength="40" autocomplete="off" required>
+            <label for="memory-value">内容</label>
+            <textarea id="memory-value" name="value" rows="2" maxlength="200" required></textarea>
+            <div class="memory-actions">
+              <button class="sub" id="memory-save" type="submit">保存</button>
+              <button class="sub" id="memory-cancel" type="button" hidden>取消编辑</button>
+            </div>
+          </form>
+          <p id="memory-graph"></p>
+          <ul id="memory-list"></ul>
+          <label for="memory-question">检索问题</label>
+          <input id="memory-question" maxlength="200" autocomplete="off">
+          <button class="sub" id="memory-query" type="button">预览</button>
+          <p id="memory-preview-graph"></p>
+          <ul id="memory-preview"></ul>
+          <p id="memory-note" role="status"></p>
+        </details>
         <div id="history" aria-label="聊天记录" role="log"></div>
         <form id="compose">
           <label for="message">你的消息</label>

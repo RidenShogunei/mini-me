@@ -5,8 +5,20 @@ const message = byId("message");
 const progress = byId("progress");
 const thinking = byId("thinking");
 const protection = byId("protection");
+const memoryUse = byId("memory-use");
 const chats = Object.fromEntries([...model.options].map(({value}) => [value, []]));
 let busy = false;
+let memoryEnabled = false;
+let memoryReplaceId = "";
+let memoryBusy = false;
+
+const memoryFields = ["extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use"];
+
+function setMemoryBusy(disabled) {
+  memoryBusy = disabled;
+  for (const id of memoryFields) byId(id).disabled = disabled;
+  for (const button of byId("memory-list").querySelectorAll("button")) button.disabled = disabled;
+}
 
 async function request(url, options) {
   const response = await fetch(url, options);
@@ -39,11 +51,182 @@ function render(pending) {
   byId("reset").disabled = busy || !entries.length;
 }
 
+function syncV8Options() {
+  const v8 = model.value === "v8";
+  byId("thinking-option").hidden = !v8;
+  byId("memory-option").hidden = !(memoryEnabled && v8);
+  if (!v8) memoryUse.checked = false;
+}
+
 model.onchange = () => {
-  byId("thinking-option").hidden = model.value !== "v8";
+  syncV8Options();
   message.value = "";
   progress.textContent = "";
   render();
+};
+
+function clearV8History() {
+  chats.v8 = [];
+  if (model.value === "v8") render();
+}
+
+function paintCards(list, cards, editable) {
+  list.replaceChildren();
+  for (const card of cards || []) {
+    const item = document.createElement("li");
+    const key = document.createElement("strong");
+    key.textContent = card.key ?? "";
+    const value = document.createElement("p");
+    value.textContent = card.value ?? "";
+    item.append(key, value);
+    if (editable) {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "sub";
+      edit.textContent = "编辑";
+      edit.disabled = busy;
+      edit.onclick = () => {
+        if (busy || memoryBusy) return;
+        byId("memory-key").value = card.key ?? "";
+        byId("memory-value").value = card.value ?? "";
+        memoryReplaceId = card.id ?? "";
+        byId("memory-key").readOnly = true;
+        byId("memory-cancel").hidden = false;
+      };
+      const revoke = document.createElement("button");
+      revoke.type = "button";
+      revoke.className = "sub";
+      revoke.textContent = "撤销";
+      revoke.disabled = busy;
+      revoke.onclick = async () => {
+        if (busy || !confirm("撤销后本页 V8 对话将清空，确认撤销？")) return;
+        byId("memory-note").textContent = "";
+        setMemoryBusy(true);
+        try {
+          const result = await request("/api/memory", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({action: "revoke", id: card.id}),
+          });
+          paintCards(byId("memory-list"), result.cards, true);
+          byId("memory-graph").textContent = result.graph ? "图谱：开" : "图谱：关";
+          clearV8History();
+          resetEditor();
+        } catch (error) {
+          byId("memory-note").textContent = error.message;
+        } finally {
+          if (!busy) setMemoryBusy(false);
+        }
+      };
+      item.append(edit, revoke);
+    }
+    list.append(item);
+  }
+}
+
+async function refreshMemory() {
+  const result = await request("/api/memory", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({action: "list"}),
+  });
+  paintCards(byId("memory-list"), result.cards, true);
+  byId("memory-graph").textContent = result.graph ? "图谱：开" : "图谱：关";
+}
+
+function resetEditor() {
+  byId("memory-form").reset();
+  memoryReplaceId = "";
+  byId("memory-key").readOnly = false;
+  byId("memory-preview").replaceChildren();
+  byId("memory-preview-graph").textContent = "";
+  byId("suggestions").replaceChildren();
+  byId("report").value = "";
+  byId("memory-cancel").hidden = true;
+};
+
+byId("memory-cancel").onclick = resetEditor;
+
+byId("extract").onclick = async () => {
+  const text = byId("report").value.trim();
+  if (busy || memoryBusy || !text) return;
+  setMemoryBusy(true);
+  const list = byId("suggestions");
+  list.replaceChildren();
+  try {
+    const result = await request("/api/memory", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "extract", text}),
+    });
+    byId("memory-note").textContent = result.claims.length ? "请核对原文后填入并保存" : "未提取到明确事实";
+    for (const claim of result.claims) {
+      const li = document.createElement("li");
+      li.textContent = claim.key + " · " + claim.value + "（原文 “" + claim.quote + "”）";
+      const fill = document.createElement("button");
+      fill.type = "button";
+      fill.className = "sub";
+      fill.textContent = "填入";
+      fill.onclick = () => {
+        if (busy || memoryBusy || memoryReplaceId) return;
+        byId("memory-key").value = claim.key;
+        byId("memory-value").value = claim.value;
+      };
+      li.append(fill);
+      list.append(li);
+    }
+  } catch (error) {
+    byId("memory-note").textContent = error.message;
+  } finally {
+    setMemoryBusy(false);
+  }
+};
+
+byId("memory-form").onsubmit = async (event) => {
+  event.preventDefault();
+  if (busy || memoryBusy) return;
+  const key = byId("memory-key").value.trim();
+  const value = byId("memory-value").value.trim();
+  const replaces = memoryReplaceId;
+  if (!key || !value) return;
+  if (replaces && !confirm("修改后本页 V8 对话将清空，确认修改？")) return;
+  byId("memory-note").textContent = "";
+  setMemoryBusy(true);
+  try {
+    const result = await request("/api/memory", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "save", key, value, replaces}),
+    });
+    paintCards(byId("memory-list"), result.cards, true);
+    byId("memory-graph").textContent = result.graph ? "图谱：开" : "图谱：关";
+    if (replaces) clearV8History();
+    resetEditor();
+  } catch (error) {
+    byId("memory-note").textContent = error.message;
+  } finally {
+    if (!busy) setMemoryBusy(false);
+  }
+};
+
+byId("memory-query").onclick = async () => {
+  if (busy || memoryBusy) return;
+  const question = byId("memory-question").value.trim();
+  if (!question) return;
+  byId("memory-note").textContent = "";
+  setMemoryBusy(true);
+  try {
+    const result = await request("/api/memory", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "query", question}),
+    });
+    paintCards(byId("memory-preview"), result.cards, false);
+    byId("memory-preview-graph").textContent = result.projected ? "已启用图谱检索" : "本次使用本地全文检索";
+  } catch (error) {
+    byId("memory-note").textContent = error.message;
+  } finally {
+    if (!busy) setMemoryBusy(false);
+  }
 };
 
 byId("reset").onclick = () => {
@@ -54,14 +237,18 @@ byId("reset").onclick = () => {
 
 byId("compose").onsubmit = async (event) => {
   event.preventDefault();
-  if (busy || !message.value.trim() || !model.value) return;
+  if (busy || memoryBusy || !message.value.trim() || !model.value) return;
   const key = model.value;
   const entries = chats[key];
   const turn = {role: "user", content: message.value.trim()};
-  const messages = [...entries.slice(-14), turn].map(({role, content}) => ({role, content}));
+  const useMemory = key === "v8" && memoryUse.checked;
+  const prior = entries.filter((entry) => !entry.memory);
+  const messages = (useMemory ? [turn] : [...prior.slice(-14), turn]).map(({role, content}) => ({role, content}));
   const options = {thinking: key === "v8" && thinking.checked, protection: protection.checked};
+  if (useMemory) options.memory = true;
   busy = true;
   byId("send").disabled = model.disabled = message.disabled = thinking.disabled = protection.disabled = true;
+  setMemoryBusy(true);
   render(turn);
   progress.textContent = "提交到本机…";
   try {
@@ -78,18 +265,24 @@ byId("compose").onsubmit = async (event) => {
         const answer = job.answers[key];
         if (!answer?.text.trim()) throw Error("模型返回了空消息，请重新发送。");
         const settings = [
+          useMemory ? "记忆 " + job.memory_count + " 条" : "",
           job.thinking ? "Thinking" : "直接回答",
           job.protection ? "复读保护开" : "复读保护关",
           answer.status === "budgeted" ? "思考达到上限" : "",
           answer.retried ? "已重试" : "",
         ].filter(Boolean).join(" · ");
-        entries.push(turn, {role: "assistant", content: answer.text, settings});
+        const stored = useMemory ? {...turn, memory: true} : turn;
+        const reply = {role: "assistant", content: answer.text, settings};
+        if (useMemory) reply.memory = true;
+        entries.push(stored, reply);
         message.value = "";
+        const kept = entries.filter((entry) => !entry.memory).length;
         progress.textContent = "已完成 · " + job.seconds + " 秒" +
+          (useMemory && job.memory_count != null ? " · 记忆 " + job.memory_count + " 条" : "") +
           (answer.retried ? " · 已重新生成" : "") +
           (answer.stop_reason === "repetition" ? " · 已在重复处停止" :
             answer.ended ? "" : " · 回复达到长度上限") +
-          (entries.length > 16 ? " · 已使用最近 7 轮前文" : "");
+          (!useMemory && kept > 16 ? " · 已使用最近 7 轮前文" : "");
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -99,6 +292,7 @@ byId("compose").onsubmit = async (event) => {
   } finally {
     busy = false;
     byId("send").disabled = model.disabled = message.disabled = thinking.disabled = protection.disabled = false;
+    setMemoryBusy(false);
     render();
     message.focus();
   }
@@ -113,12 +307,23 @@ message.onkeydown = (event) => {
 
 (async () => {
   try {
-    const {models} = await request("/api/status");
+    const status = await request("/api/status");
+    const models = status.models;
+    byId("extract-panel").hidden = !status.extract;
+    memoryEnabled = status.memory === true;
+    byId("memory").hidden = !memoryEnabled;
     for (const option of model.options) option.disabled = !models.includes(option.value);
     model.value = ["v8", "v6", "base", "v7", "v5"].find((key) => models.includes(key)) || "";
-    byId("thinking-option").hidden = model.value !== "v8";
+    syncV8Options();
     byId("send").disabled = !model.value;
     progress.textContent = model.value ? "本机已连接" : "本地模型尚未就绪";
+    if (memoryEnabled) {
+      try {
+        await refreshMemory();
+      } catch (error) {
+        byId("memory-note").textContent = error.message;
+      }
+    }
     message.focus();
   } catch (error) {
     progress.textContent = error.message;

@@ -110,6 +110,19 @@ class Search:
         lexical = [r[0] for r in self.index.execute(
             "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY rank,rowid LIMIT 20",
             (" OR ".join('"' + w + '"' for w in words),))] if words else []
+        # Named values constrain sibling attributes to their own explicit topics.
+        # If an attribute was revoked, never substitute the same key from another event.
+        topics = {c.key.partition("/")[0] for c in self.cards.values()
+                  if "/" in c.key and len(c.value) >= 2 and c.value in question}
+        attrs = {c.key.partition("/")[2] for c in self.cards.values()
+                 if "/" in c.key and c.key.partition("/")[2] in question}
+        if topics and attrs and not exact:
+            exact = [i for i, c in self.cards.items()
+                     if c.key.partition("/")[0] in topics and c.key.partition("/")[2] in attrs]
+            if graph_ids:
+                exact = [i for i in exact if self.cards[i].id in graph_ids]
+            if not exact:
+                return Evidence()
         ranks = [exact[:20], lexical]
         if graph_ids and not exact:
             # Never pass graph text into prompts. Resolve against this visible snapshot.
