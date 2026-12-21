@@ -319,11 +319,12 @@ header a { color: #245245; align-self: center; }
 #memory textarea { resize: vertical; }
 .memory-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 #memory .sub { margin: 8px 8px 0 0; }
-#memory-list, #memory-preview { list-style: none; margin: 6px 0; padding: 0; max-height: 28vh; overflow: auto; }
+#memory-list, #memory-preview, #pending-list { list-style: none; margin: 6px 0; padding: 0; max-height: 28vh; overflow: auto; }
 #memory li { border: 1px solid #d4dbd0; border-radius: 6px; padding: 6px 8px; margin: 6px 0; background: #fff; }
-#memory li p, #memory-graph, #memory-preview-graph, #memory-note { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#pending-list label { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-weight: 400; }
+#memory li p, #memory-graph, #memory-preview-graph, #memory-note, #pending-note { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #memory input:focus-visible, #memory textarea:focus-visible { outline: 3px solid #598b65; outline-offset: 2px; }
 @media (max-width: 740px) {
-  #memory-list, #memory-preview { max-height: 36vh; }
+  #memory-list, #memory-preview, #pending-list { max-height: 36vh; }
   .memory-actions, #memory li { display: flex; flex-wrap: wrap; gap: 4px; }
 }

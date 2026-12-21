@@ -34,13 +34,18 @@ class Workspace:
             self.extract = langmem_extractor(ChatOpenAI(
                 model=extract_model, base_url="http://127.0.0.1:11434/v1",
                 api_key="local", max_retries=0, http_client=self.http, temperature=0))
+        self.organizer = ThreadPoolExecutor(max_workers=1)
+        self.job = None
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.use_graph = graph
         self.backend = self.snapshot = None
         try:
             self.pool.submit(self._open, folder).result()
         except BaseException:
+            self.organizer.shutdown()
             self.pool.shutdown()
+            if self.http:
+                self.http.close()
             raise
 
     def _open(self, folder):
@@ -66,6 +71,7 @@ class Workspace:
             self.store.close()
 
     def close(self):
+        self.organizer.shutdown()
         try:
             self.pool.submit(self._close).result()
         finally:
@@ -113,14 +119,51 @@ class Workspace:
                                                     type(exc).__name__)
         return asyncio.run(self.manager.lookup(question, **view))
 
+    def _extract_claims(self, text):
+        from langsmith import tracing_context
+        with tracing_context(enabled=False):
+            claims = list(self.extract(text))
+        for claim in claims:
+            field(dict(key=claim.key), "key", 40)
+            field(dict(value=claim.value), "value", 200)
+            if len(claim.key.strip()) < 2 or claim.key.count("/") > 1:
+                raise ValueError("候选属性无效")
+        return claims
+
+    def _organize(self, texts, day):
+        for text in texts:
+            claims = self._extract_claims(text)
+            self.pool.submit(self.manager.propose, text, source=uuid4().hex,
+                             scope="personal", speaker="本人", day=day,
+                             authorized=True, extract=lambda _: claims).result()
+
+    def _pending(self, view):
+        cards, conflicts = self.store.visible_slots(**view)
+        current = {c.slot: c for c in cards}
+        claims = []
+        for c, quote in self.manager.pending(view["scope"]):
+            old = current.get(c.slot)
+            claims.append(dict(**self._card(c), quote=quote, old=old.value if old else "",
+                               replaces=old.id if old else "", conflict=c.slot in conflicts))
+        busy = self.job is not None and not self.job.done()
+        failed = self.job is not None and not busy and self.job.exception() is not None
+        return dict(claims=claims, busy=busy, error="整理中断，已完成的候选仍可审核" if failed else "")
+
     def _request(self, payload):
         view = self._view()
         action = payload.get("action")
         scope = view["scope"]
         if action == "pending":
-            return dict(claims=[dict(id=c.id, source=c.source, key=c.key, value=c.value,
-                                     quote=q, event_id=c.event_id, privacy=c.privacy)
-                                for c, q in self.manager.pending(scope)])
+            return self._pending(view)
+        if action == "organize":
+            if not self.extract or self.job is not None and not self.job.done():
+                raise ValueError("请先配置本地提取模型或等待上次整理完成")
+            texts = payload.get("texts")
+            if not isinstance(texts, list) or not 1 <= len(texts) <= 20:
+                raise ValueError("请选择 1 到 20 条本人发言")
+            checked = [field(dict(text=t), "text", 1500) for t in texts]
+            self.job = self.organizer.submit(self._organize, checked, view["day"])
+            return dict(busy=True)
         if action == "conflicts":
             return dict(conflicts=sorted(self.store.visible(**view)[1]))
         if action == "timeline":
@@ -129,11 +172,9 @@ class Workspace:
         if action in ("extract", "propose") and self.extract:
             text = field(payload, "text", 1500)
             try:
-                from langsmith import tracing_context
-                with tracing_context(enabled=False):
-                    candidates = self.manager.propose(
-                        text, source=uuid4().hex, scope=view["scope"], speaker="本人",
-                        day=view["day"], authorized=True, extract=self.extract)
+                candidates = self.manager.propose(
+                    text, source=uuid4().hex, scope=scope, speaker="本人",
+                    day=view["day"], authorized=True, extract=self._extract_claims)
             except Exception:
                 raise ValueError("提取失败，请检查本地模型是否支持工具调用和原文引用") from None
             if action == "propose":
@@ -164,6 +205,9 @@ class Workspace:
             except ValueError:
                 self.manager.review(card.id, approve=False)
                 raise ValueError("属性已存在或已更新，请刷新并选择对应记录修改") from None
+            self._discard()
+        elif action == "batch":
+            self.manager.review_many(scope, payload.get("decisions"))
             self._discard()
         elif action == "review":
             card_id = field(payload, "id", 64)

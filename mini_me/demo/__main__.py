@@ -135,7 +135,7 @@ class Engine:
             if not isinstance(payload, dict):
                 raise ValueError("记忆请求格式无效")
             result = self.memory.request(payload)
-            if payload.get("action") in ("save", "revoke", "review"):
+            if payload.get("action") in ("save", "revoke", "review", "batch"):
                 self.job = {}
             return result
 

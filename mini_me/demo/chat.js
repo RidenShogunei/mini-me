@@ -11,13 +11,15 @@ let busy = false;
 let memoryEnabled = false;
 let memoryReplaceId = "";
 let memoryBusy = false;
+let pendingClaims = [];
 
-const memoryFields = ["extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use"];
+const memoryFields = ["extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use", "organize", "pending-refresh", "pending-approve", "pending-reject"];
 
 function setMemoryBusy(disabled) {
   memoryBusy = disabled;
   for (const id of memoryFields) byId(id).disabled = disabled;
   for (const button of byId("memory-list").querySelectorAll("button")) button.disabled = disabled;
+  for (const box of byId("pending-list").querySelectorAll("input")) box.disabled = disabled;
 }
 
 async function request(url, options) {
@@ -134,6 +136,53 @@ async function refreshMemory() {
   byId("memory-graph").textContent = result.graph ? "图谱：开" : "图谱：关";
 }
 
+function paintPending(claims) {
+  pendingClaims = claims || [];
+  const list = byId("pending-list");
+  list.replaceChildren();
+  for (const claim of pendingClaims) {
+    const item = document.createElement("li");
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.dataset.id = claim.id ?? "";
+    box.dataset.replaces = claim.replaces ?? "";
+    box.dataset.conflict = claim.conflict ? "1" : "";
+    box.disabled = memoryBusy;
+    const kind = claim.conflict ? "冲突" : (claim.replaces || claim.old ? "更新" : "新增");
+    const text = document.createElement("span");
+    let line = kind + " · " + (claim.key ?? "") + " · " + (claim.value ?? "");
+    if (claim.old) line += " · 原 " + claim.old;
+    if (claim.quote) line += " · 引文 “" + claim.quote + "”";
+    text.textContent = line;
+    label.append(box, text);
+    item.append(label);
+    list.append(item);
+  }
+}
+
+async function refreshPending() {
+  const result = await request("/api/memory", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({action: "pending"}),
+  });
+  paintPending(result.claims);
+  if (result.error) byId("pending-note").textContent = result.error;
+  else if (result.busy) byId("pending-note").textContent = "整理进行中，请稍后刷新";
+  else if (!(result.claims || []).length) byId("pending-note").textContent = "暂无待审候选";
+  else byId("pending-note").textContent = "";
+}
+
+function selectedDecisions(approve) {
+  const decisions = [];
+  for (const box of byId("pending-list").querySelectorAll("input[type=checkbox]:checked")) {
+    if (approve && box.dataset.conflict) continue;
+    decisions.push({id: box.dataset.id, approve, replaces: box.dataset.replaces});
+  }
+  return decisions;
+}
+
 function resetEditor() {
   byId("memory-form").reset();
   memoryReplaceId = "";
@@ -229,6 +278,74 @@ byId("memory-query").onclick = async () => {
   }
 };
 
+byId("organize").onclick = async () => {
+  if (busy || memoryBusy) return;
+  const texts = (chats.v8 || []).filter((entry) => entry.role === "user" && !entry.memory).map((entry) => entry.content).filter(Boolean).slice(-20);
+  if (!texts.length) {
+    byId("pending-note").textContent = "本页没有可整理的 V8 本人发言";
+    return;
+  }
+  if (!confirm("将提交本页 V8 普通聊天中本人发言最多 20 条。逐字引文将保存在本机。确认整理？")) return;
+  byId("pending-note").textContent = "";
+  setMemoryBusy(true);
+  try {
+    await request("/api/memory", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "organize", texts}),
+    });
+    byId("pending-note").textContent = "已提交整理，请稍后刷新待审";
+  } catch (error) {
+    byId("pending-note").textContent = error.message;
+  } finally {
+    if (!busy) setMemoryBusy(false);
+  }
+};
+
+byId("pending-refresh").onclick = async () => {
+  if (busy || memoryBusy) return;
+  byId("pending-note").textContent = "";
+  setMemoryBusy(true);
+  try {
+    await refreshPending();
+  } catch (error) {
+    byId("pending-note").textContent = error.message;
+  } finally {
+    if (!busy) setMemoryBusy(false);
+  }
+};
+
+async function submitBatch(approve) {
+  if (busy || memoryBusy) return;
+  const decisions = selectedDecisions(approve);
+  if (!decisions.length) {
+    byId("pending-note").textContent = approve ? "请勾选可通过的候选；冲突项不能通过" : "请先勾选待审候选";
+    return;
+  }
+  if (!confirm((approve ? "通过" : "拒绝") + "后本页 V8 对话将清空，确认提交所选？")) return;
+  byId("pending-note").textContent = "";
+  setMemoryBusy(true);
+  try {
+    const result = await request("/api/memory", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "batch", decisions}),
+    });
+    paintCards(byId("memory-list"), result.cards, true);
+    byId("memory-graph").textContent = result.graph ? "图谱：开" : "图谱：关";
+    clearV8History();
+    resetEditor();
+    await refreshPending();
+  } catch (error) {
+    byId("pending-note").textContent = error.message;
+  } finally {
+    if (!busy) setMemoryBusy(false);
+  }
+}
+
+byId("pending-approve").onclick = () => submitBatch(true);
+byId("pending-reject").onclick = () => submitBatch(false);
+
 byId("reset").onclick = () => {
   chats[model.value] = [];
   model.onchange();
@@ -311,6 +428,7 @@ message.onkeydown = (event) => {
     const models = status.models;
     byId("extract-panel").hidden = !status.extract;
     memoryEnabled = status.memory === true;
+    byId("organize").hidden = !status.extract;
     byId("memory").hidden = !memoryEnabled;
     for (const option of model.options) option.disabled = !models.includes(option.value);
     model.value = ["v8", "v6", "base", "v7", "v5"].find((key) => models.includes(key)) || "";
@@ -320,6 +438,7 @@ message.onkeydown = (event) => {
     if (memoryEnabled) {
       try {
         await refreshMemory();
+        await refreshPending();
       } catch (error) {
         byId("memory-note").textContent = error.message;
       }
