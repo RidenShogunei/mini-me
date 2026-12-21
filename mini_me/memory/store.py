@@ -94,11 +94,6 @@ class Store:
             raise KeyError(card_id)
         return Card(**json.loads(row[0]))
 
-    def reject(self, card_id):
-        with self.db:
-            if not self.db.execute("DELETE FROM proposals WHERE id=?", (card_id,)).rowcount:
-                raise KeyError(card_id)
-
     def quote(self, card_id, scope):
         row = self.db.execute("""SELECT quote FROM sources JOIN cards ON cards.id=sources.card_id
             WHERE card_id=? AND sources.scope=? AND cards.revoked=0 AND cards.allowed=1""",
@@ -108,12 +103,15 @@ class Store:
     def version(self):
         return self.db.total_changes, self.db.execute("PRAGMA data_version").fetchone()[0]
 
-    def put(self, cards, *, expected_version=None, approve_pending=False):
+    def put(self, cards, *, expected_version=None, approve_pending=False, reject_ids=()):
         with self.db:
             if not self.db.in_transaction:
                 self.db.execute("BEGIN IMMEDIATE")
             if expected_version is not None and expected_version != self.version():
                 raise ValueError("concurrent change, review again")
+            for cid in reject_ids:
+                if not self.db.execute("DELETE FROM proposals WHERE id=?", (cid,)).rowcount:
+                    raise ValueError("proposal no longer pending")
             for card in cards:
                 if self.withdrawn(card.source):
                     raise ValueError("withdrawn source")

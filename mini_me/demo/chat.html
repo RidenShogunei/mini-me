@@ -46,6 +46,17 @@
             <button class="sub" id="extract" type="button">提取候选</button>
             <ul id="suggestions"></ul>
           </div>
+          <div id="review-panel">
+            <p>待审列表保存在本机。只有点击整理才会读取本页 V8 普通聊天中的本人发言（最多 20 条，不含记忆轮、助手或系统）。逐字引文将保存在本机。</p>
+            <button class="sub" id="organize" type="button">整理本页 V8 发言</button>
+            <button class="sub" id="pending-refresh" type="button">刷新待审</button>
+            <ul id="pending-list"></ul>
+            <div class="memory-actions">
+              <button class="sub" id="pending-approve" type="button">通过所选</button>
+              <button class="sub" id="pending-reject" type="button">拒绝所选</button>
+            </div>
+            <p id="pending-note" role="status"></p>
+          </div>
           <form id="memory-form">
             <label for="memory-key">属性名</label>
             <input id="memory-key" name="key" minlength="2" placeholder="例如 城市 或 露营/地点" maxlength="40" autocomplete="off" required>

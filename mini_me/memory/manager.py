@@ -51,23 +51,40 @@ class MemoryManager:
         return tuple(batch.values())
 
     def review(self, card_id, *, approve, replaces=""):
-        """A reviewer chooses an explicit predecessor for a changed attribute."""
         card = self.store.proposal(card_id)
-        if approve is False:
-            self.store.reject(card_id)
-            return None
-        if approve is not True:
-            raise ValueError("explicit approval required")
-        if self.store.withdrawn(card.source):
-            raise PermissionError("withdrawn source")
+        decision = dict(id=card_id, approve=approve, replaces=replaces)
+        active = self.review_many(card.scope, [decision])
+        return active[0] if active else None
+
+    def review_many(self, scope, decisions):
+        """Commit the exact displayed changes together or leave every item pending."""
+        if not isinstance(decisions, list) or not 1 <= len(decisions) <= 100:
+            raise ValueError("请选择 1 到 100 条候选")
         revision = self.store.version()
-        visible, conflicts = self.store.visible_slots(card.scope, card.subject, card.since)
-        prior = next((c for c in visible if c.slot == card.slot), None)
-        if card.slot in conflicts or replaces != (prior.id if prior else ""):
-            raise ValueError("check current attribute before approval")
-        active = replace(card, status="active", replaces=replaces)
-        self.store.put([active], expected_version=revision, approve_pending=True)
-        return active
+        approved, rejected, slots, seen = [], [], set(), set()
+        for choice in decisions:
+            if not isinstance(choice, dict) or type(choice.get("approve")) is not bool:
+                raise ValueError("explicit approval required")
+            cid = choice.get("id")
+            if not isinstance(cid, str) or cid in seen:
+                raise ValueError("无效或重复候选")
+            seen.add(cid)
+            card = self.store.proposal(cid)
+            if card.scope != scope or self.store.withdrawn(card.source):
+                raise ValueError("候选来源已失效")
+            if not choice["approve"]:
+                rejected.append(cid)
+                continue
+            visible, conflicts = self.store.visible_slots(scope, card.subject, card.since)
+            prior = next((c for c in visible if c.slot == card.slot), None)
+            replaces = choice.get("replaces", "")
+            if (card.slot in conflicts or card.slot in slots
+                    or replaces != (prior.id if prior else "")):
+                raise ValueError("同属性冲突或原记录已变化，请刷新后逐项确认")
+            approved.append(replace(card, status="active", replaces=replaces))
+            slots.add(card.slot)
+        self.store.put(approved, expected_version=revision, approve_pending=True, reject_ids=rejected)
+        return approved
 
     def revoke(self, source):
         count = self.store.revoke(source)
