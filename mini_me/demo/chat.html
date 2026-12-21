@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Mini-Me · 直接聊天</title>
     <link rel="stylesheet" href="/app.css">
+    <link rel="stylesheet" href="/workspace.css">
+    <script defer src="/workspace.js"></script>
     <script defer src="/chat.js"></script>
   </head>
   <body>
@@ -12,9 +14,38 @@
       <div class="brand"><i aria-hidden="true">m</i> Mini-Me</div>
       <a href="/">查看评测对照 ↗</a>
     </header>
+    <aside id="rail" hidden>
+      <a class="brand" href="#chat"><i aria-hidden="true">m</i> Mini-Me</a>
+      <nav aria-label="工作台">
+        <a href="#chat" data-icon="chat">对话</a>
+        <a href="#record" data-icon="pen">记录经历</a>
+        <a href="#review" data-icon="check">记忆审核</a>
+        <small>Hindsight</small>
+        <a href="#facts" data-icon="layers" aria-label="我的记忆"><span>我的记忆<em>星座图 · 表格 · 时间线</em></span></a>
+        <a href="#graph" data-icon="graph">关系图谱</a>
+        <a href="#documents" data-icon="file">原始文档</a>
+        <a href="#overview" data-icon="grid">记忆库概览</a>
+      </nav>
+      <div class="rail-foot">
+        <a href="#settings" data-icon="tune">模型设置</a>
+        <a href="/" target="_blank" rel="noopener" data-icon="arrow">评测对照</a>
+      </div>
+    </aside>
+    <div id="bar" hidden>
+      <button id="menu" aria-label="切换导航" data-icon="menu" type="button"></button>
+      <strong id="page-title"></strong>
+      <div id="browse" hidden>
+        <label for="bank">导航至</label>
+        <select id="bank" aria-label="打开记忆库"></select>
+        <button id="reload" aria-label="重新载入" title="重新载入" data-icon="reload"></button>
+        <a id="native" target="_blank" rel="noopener noreferrer" title="独立打开 Hindsight" aria-label="独立打开 Hindsight" data-icon="arrow"></a>
+      </div>
+      <span id="personal"></span>
+    </div>
     <main class="chat">
       <div class="mast"><h1>直接聊天</h1><span class="local">本地推理</span></div>
       <section class="panel">
+        <div id="options">
         <label for="model">和哪个模型聊</label>
         <select id="model">
           <option value="v8" selected>Mini-Me V8 · Qwen3.5-4B</option>
@@ -41,19 +72,33 @@
             查本人记忆
           </label>
         </div>
-        <details id="hs" hidden>
-          <summary>V4.0 · Hindsight 个人记忆</summary>
+        <div id="model-info" hidden>
+          <h2>记忆模型</h2>
           <p id="hs-model"></p>
-          <p>仅导入获授权的自述。提取会保存全文和候选，审核决定哪些事实可用于 Mini-Me 聊天。Hindsight 管理台能看到未批准内容。</p>
-          <a id="hs-control" target="_blank" rel="noopener noreferrer">打开记忆图谱与管理台 ↗</a>
+          <p>聊天模型和推理开关在本页生效。要更换记忆模型，请修改本机 settings.local.json 后重启 V4。</p>
+          <a href="#chat">返回对话 →</a>
+        </div>
+        </div>
+        <section id="hs" hidden>
+          <div id="record">
+          <h2>今天想记下什么？</h2>
+          <p>只粘贴获授权的自述。确认后会发送给 <strong id="extractor"></strong> 提取，全文和候选将保存在本机 Hindsight。审核通过后才能用于对话。</p>
           <label for="hs-text">长文本或语音转写 · 最多 10 万字符</label>
-          <textarea id="hs-text" rows="5" maxlength="100000"></textarea>
+          <textarea id="hs-text" rows="10" maxlength="100000" placeholder="写下一件事，或粘贴一段语音转写…"></textarea>
           <div class="memory-actions">
-            <button id="hs-retain" type="button" class="sub">提取并待审</button>
-            <button id="hs-refresh" type="button" class="sub">刷新来源</button>
+            <button id="hs-retain" type="button" class="run">提取并待审</button>
+            <a href="#review">查看待审记忆 →</a>
           </div>
+          </div>
+          <div id="review">
+          <h2>哪些事实可以用于对话？</h2>
+          <p>只选希望 Mini-Me 使用的事实。取消勾选并保存即可撤回批准。原始文档和图谱仍会显示未批准的内容。</p>
           <label for="hs-sources">已导入来源 · 已批准条数</label>
           <select id="hs-sources"></select>
+          <div class="memory-actions">
+            <button id="hs-refresh" type="button" class="sub">刷新来源</button>
+            <a id="review-source" hidden>查看原文 ↗</a>
+          </div>
           <ul id="hs-facts"></ul>
           <div class="memory-actions">
             <button id="hs-approve" type="button" class="sub">仅批准勾选项</button>
@@ -62,9 +107,10 @@
           <label for="hs-question">检索预览</label>
           <input id="hs-question" maxlength="1500" autocomplete="off">
           <button id="hs-query" type="button" class="sub">查已批准的记录</button>
+          </div>
           <p id="hs-note" role="status"></p>
           <ul id="hs-results"></ul>
-        </details>
+        </section>
         <details id="memory" hidden>
           <summary>本地记忆</summary>
           <p>候选仅保存在本机，审核通过后才参与查询。用“主题/属性”关联同一件事，例如“露营/地点”和“露营/装备”。查记忆只使用当前问题。</p>
@@ -115,14 +161,33 @@
           <ul id="memory-preview"></ul>
           <p id="memory-note" role="status"></p>
         </details>
+        <div id="conversation">
+        <div id="welcome" hidden>
+          <div class="brand"><i aria-hidden="true">m</i></div>
+          <h1>今天聊点什么？</h1>
+          <p>打开「查本人记忆」，让 V8 参考你审核过的经历。</p>
+          <a href="#record" data-icon="pen">记录经历</a>
+          <a href="#graph" data-icon="graph">探索图谱</a>
+        </div>
         <div id="history" aria-label="聊天记录" role="log"></div>
         <form id="compose">
           <label for="message">你的消息</label>
-          <textarea id="message" rows="3" placeholder="输入消息，或接着上一轮追问" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
+          <textarea id="message" rows="3" aria-label="你的消息" placeholder="输入消息，或接着上一轮追问" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
           <button class="run" id="send" disabled>发送 <b aria-hidden="true">↗</b></button>
         </form>
         <div id="progress" role="status">正在连接本机服务…</div>
         <button class="sub" id="reset" type="button" disabled>重新开始对话</button>
+        </div>
+      </section>
+      <section id="explorer" hidden>
+        <div id="admin-note">管理台含未审核内容，操作以 Hindsight 内所选库为准，可能产生费用。切换浏览库不影响对话。</div>
+        <div id="empty" hidden>
+          <h2 id="empty-title"></h2>
+          <p id="empty-note"></p>
+          <a href="#record">记录经历 →</a>
+          <button id="sample" class="sub" hidden>浏览测试库</button>
+        </div>
+        <iframe id="control" title="Hindsight 记忆管理台" hidden referrerpolicy="no-referrer"></iframe>
       </section>
     </main>
   </body>

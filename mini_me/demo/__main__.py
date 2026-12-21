@@ -94,6 +94,19 @@ def _chat_with_evidence(*args, agent_recall, **kwargs):
         return dict(text="", ended=True, generation_failed=True)
 
 
+def _validated_loopback_ui_port(memory):
+    raw = str(memory.info().get("ui", "9994"))
+    if 1 <= len(raw) <= 5 and raw.isascii() and raw.isdecimal() and raw[0] != "0" and int(raw) <= 65535:
+        return int(raw)
+    return 9994
+
+
+def _expose_hindsight_evidence(revision, memory, evidence):
+    if revision != memory.version():
+        raise ValueError("记忆已变化，请重新查询")
+    return [dict(id=card.id, source=card.source, text=card.value) for card in evidence.cards]
+
+
 class Engine:
     def __init__(self, root, memory=None):
         self.memory = memory
@@ -273,6 +286,8 @@ class Engine:
                         answers[name].update(text=verdict["text"], verdict=verdict["status"],
                                              evidence_fallback=verdict["status"] != "supported",
                                              review_reason=verdict["reason"])
+                        answers[name]["evidence"] = _expose_hindsight_evidence(
+                            revision, self.memory, evidence)
                     elif self.memory.agent:
                         from mini_me.memory.agent import grounded_reply
                         text, fallback = grounded_reply(evidence, answers[name]["text"])
@@ -292,14 +307,22 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, status, value, mime="application/json"):
+    def security_policy(self, *, chat_page=False):
+        policy = "default-src 'self'; frame-ancestors 'none'; object-src 'none'"
+        engine = self.server.engine
+        if chat_page and engine.hindsight:
+            port = _validated_loopback_ui_port(engine.memory)
+            policy += f"; frame-src http://127.0.0.1:{port}"
+        return policy
+
+    def send(self, status, value, mime="application/json", *, chat_page=False):
         body = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'")
+        self.send_header("Content-Security-Policy", self.security_policy(chat_page=chat_page))
         self.end_headers()
         self.wfile.write(body)
 
@@ -328,11 +351,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, job) if self.path == "/api/job/" + job.get("id", "?") else self.send(404, {})
         assets = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
                   "/app.js": ("app.js", "text/javascript"), "/chat": ("chat.html", "text/html"),
-                  "/chat.js": ("chat.js", "text/javascript")}
+                  "/chat.js": ("chat.js", "text/javascript"),
+                  "/workspace.js": ("workspace.js", "text/javascript"),
+                  "/workspace.css": ("workspace.css", "text/css")}
         if self.path not in assets:
             return self.send(404, {})
         asset, mime = assets[self.path]
-        self.send(200, (HERE / asset).read_bytes(), mime)
+        path = HERE / asset
+        if not path.is_file():
+            return self.send(404, {})
+        self.send(200, path.read_bytes(), mime, chat_page=self.path == "/chat")
 
     def do_POST(self):
         if not self.local() or self.headers.get("Origin") != "http://" + self.server.host:

@@ -79,7 +79,7 @@ async function hsRun(action) {
       note.textContent = result.cards.length ? toolPath(result.trace) : "没有足够的已审核证据";
       for (const card of result.cards) {
         const li = document.createElement("li");
-        li.textContent = card.text + " · " + card.source.slice(0, 8);
+        li.append(card.text, " ", workspace.sourceLink(card.source));
         byId("hs-results").append(li);
       }
       return;
@@ -102,6 +102,7 @@ async function hsRun(action) {
     if (docs.some(d => d.id === selected)) sources.value = selected;
     if (!result && sources.value) result = await hsAction("inspect", {source: sources.value});
     showFacts(result?.facts || []);
+    if (action === "retain" && location.hash === "#record") location.hash = "review";
     note.textContent = result ? "共 " + result.facts.length + " 条。修改勾选后请保存审批结果。" : "尚无来源";
   } catch (error) {
     if (action !== "query") { showFacts([]); sources.replaceChildren(); }
@@ -109,6 +110,7 @@ async function hsRun(action) {
   } finally {
     memoryBusy = false;
     setMemoryBusy(false);
+    workspace.syncSource();
   }
 }
 
@@ -142,6 +144,7 @@ function render(pending) {
     const text = document.createElement("p");
     text.textContent = entry.content;
     article.append(text);
+    if (entry.evidence?.length) article.append(workspace.evidence(entry.evidence));
     history.append(article);
   }
   history.scrollTop = history.scrollHeight;
@@ -524,6 +527,7 @@ byId("compose").onsubmit = async (event) => {
         ].filter(Boolean).join(" · ");
         const stored = useMemory ? {...turn, memory: true} : turn;
         const reply = {role: "assistant", content: answer.text, settings};
+        if (hs && useMemory) reply.evidence = answer.evidence;
         if (useMemory) reply.memory = true;
         entries.push(stored, reply);
         message.value = "";
@@ -569,10 +573,8 @@ message.onkeydown = (event) => {
     memoryEnabled = status.memory === true;
     hs = status.hindsight || null;
     if (hs) {
-      byId("hs").hidden = false;
       byId("hs-model").textContent = "记忆库 " + hs.bank + " · 提取 " + hs.retain +
         " · 检索和核验 " + hs.model + " @ " + hs.judge;
-      byId("hs-control").href = "http://127.0.0.1:" + Number(hs.ui) + "/";
     }
     routeId = status.route_id || "";
     byId("share-option").hidden = !status.destination;
@@ -585,6 +587,7 @@ message.onkeydown = (event) => {
     byId("send").disabled = !model.value;
     progress.textContent = model.value ? "本机已连接" : "本地模型尚未就绪";
     if (hs) {
+      workspace.start();
       await hsRun("refresh");
     } else if (memoryEnabled) {
       try {
@@ -594,7 +597,7 @@ message.onkeydown = (event) => {
         byId("memory-note").textContent = error.message;
       }
     }
-    message.focus();
+    if (!hs || !byId("conversation").hidden) message.focus();
   } catch (error) {
     progress.textContent = error.message;
   }

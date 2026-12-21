@@ -42,7 +42,13 @@ class Hindsight:
         if not re.fullmatch("[a-z0-9_-]{1,64}", bank):
             raise ValueError("无效的 Hindsight 记忆库名称")
         self.bank = bank
-        self.url = url.rstrip("/") + "/v1/default/banks/" + bank
+        self.banks_url = url.rstrip("/") + "/v1/default/banks"
+        self.url = self.banks_url + "/" + bank
+
+    def banks(self):
+        result = request(self.banks_url, local=True, timeout=8)
+        return [row["bank_id"] for row in result["banks"]
+                if re.fullmatch("[a-z0-9_-]{1,64}", row["bank_id"])]
 
     def api(self, path, method="GET", data=None):
         return request(self.url + path, method, data, local=True, timeout=1200)
@@ -139,6 +145,8 @@ class HindsightWorkspace:
     def request(self, payload):
         action = payload.get("action")
         sources = self._sources()
+        if action == "banks":
+            return dict(banks=self.backend.banks())
         if action == "sources":
             return dict(sources=[dict(id=k, count=len(v)) for k, v in reversed(sources.items())])
         if action == "retain":
