@@ -22,6 +22,21 @@ class Card:
     reason: str = ""
     status: str = "active"
     allowed: bool = True
+    event_id: str = ""
+    entity_id: str = ""
+    occurred_at: int | None = None
+    privacy: str = "private"
+
+    @property
+    def slot(self):
+        return self.event_id, self.entity_id, self.key
+
+    def validate_metadata(self):
+        if (self.privacy not in ("private", "shareable", "public")
+                or any(not isinstance(v, str) or len(v) > 128 or not v.isprintable()
+                       or v != v.strip() for v in (self.event_id, self.entity_id))
+                or self.occurred_at is not None and type(self.occurred_at) is not int):
+            raise ValueError("invalid event or privacy metadata")
 
     def text(self):
         detail = f"，原因是{self.reason}" if self.reason else ""
@@ -42,10 +57,58 @@ class Store:
         self.db.execute("CREATE INDEX IF NOT EXISTS by_source ON cards(source,revoked)")
         self.db.execute("CREATE TABLE IF NOT EXISTS withdrawn(source TEXT PRIMARY KEY)")
 
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {r[1] for r in self.db.execute("PRAGMA table_info(cards)")}
+            for column, definition in (("event_id", "TEXT NOT NULL DEFAULT ''"),
+                                       ("entity_id", "TEXT NOT NULL DEFAULT ''"),
+                                       ("occurred_at", "INTEGER"),
+                                       ("privacy", "TEXT NOT NULL DEFAULT 'private'")):
+                if column not in columns:
+                    self.db.execute(f"ALTER TABLE cards ADD COLUMN {column} {definition}")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS proposals(
+                id TEXT PRIMARY KEY, source TEXT NOT NULL, scope TEXT NOT NULL,
+                payload TEXT NOT NULL, quote TEXT NOT NULL)""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS sources(
+                card_id TEXT PRIMARY KEY, source TEXT NOT NULL, scope TEXT NOT NULL,
+                quote TEXT NOT NULL)""")
+
+    def stage(self, batch):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for card, quote in batch:
+                card.validate_metadata()
+                if self.withdrawn(card.source):
+                    raise PermissionError("withdrawn source")
+                self.db.execute("INSERT INTO proposals VALUES(?,?,?,?,?)",
+                                (card.id, card.source, card.scope, json.dumps(asdict(card)), quote))
+
+    def pending(self, scope):
+        rows = self.db.execute("""SELECT payload,quote FROM proposals
+            WHERE scope=? AND source NOT IN (SELECT source FROM withdrawn) ORDER BY rowid""", (scope,))
+        return tuple((Card(**json.loads(row[0])), row[1]) for row in rows)
+
+    def proposal(self, card_id):
+        row = self.db.execute("SELECT payload FROM proposals WHERE id=?", (card_id,)).fetchone()
+        if not row:
+            raise KeyError(card_id)
+        return Card(**json.loads(row[0]))
+
+    def reject(self, card_id):
+        with self.db:
+            if not self.db.execute("DELETE FROM proposals WHERE id=?", (card_id,)).rowcount:
+                raise KeyError(card_id)
+
+    def quote(self, card_id, scope):
+        row = self.db.execute("""SELECT quote FROM sources JOIN cards ON cards.id=sources.card_id
+            WHERE card_id=? AND sources.scope=? AND cards.revoked=0 AND cards.allowed=1""",
+                              (card_id, scope)).fetchone()
+        return row[0] if row else None
+
     def version(self):
         return self.db.total_changes, self.db.execute("PRAGMA data_version").fetchone()[0]
 
-    def put(self, cards, *, expected_version=None):
+    def put(self, cards, *, expected_version=None, approve_pending=False):
         with self.db:
             if not self.db.in_transaction:
                 self.db.execute("BEGIN IMMEDIATE")
@@ -54,6 +117,7 @@ class Store:
             for card in cards:
                 if self.withdrawn(card.source):
                     raise ValueError("withdrawn source")
+                card.validate_metadata()
                 fields = asdict(card)
                 if (any(not fields[k].strip() for k in ("id", "source", "scope", "key",
                                                          "value", "subject"))
@@ -65,11 +129,23 @@ class Store:
                     raise ValueError("invalid evidence")
                 if card.replaces and not self.db.execute("""SELECT 1 FROM cards WHERE
                     id=:replaces AND scope=:scope AND key=:key AND subject=:subject
-                    AND recorded<=:recorded AND since<=:since AND revoked=0""", fields).fetchone():
+                    AND event_id=:event_id AND entity_id=:entity_id AND recorded<=:recorded AND since<=:since AND revoked=0""", fields).fetchone():
                     raise ValueError("invalid replacement")
-                self.db.execute("""INSERT INTO cards VALUES(
+                self.db.execute("""INSERT INTO cards(
+                    id,source,scope,key,value,subject,kind,recorded,since,until,replaces,
+                    reason,status,allowed,event_id,entity_id,occurred_at,privacy) VALUES(
                     :id,:source,:scope,:key,:value,:subject,:kind,:recorded,:since,:until,
-                    :replaces,:reason,:status,:allowed,0)""", fields)
+                    :replaces,:reason,:status,:allowed,:event_id,:entity_id,:occurred_at,:privacy)""", fields)
+                if approve_pending:
+                    if self.db.execute("""SELECT 1 FROM cards WHERE scope=:scope AND subject=:subject
+                            AND event_id=:event_id AND entity_id=:entity_id AND key=:key
+                            AND recorded>:recorded AND allowed=1 AND status='active'""", fields).fetchone():
+                        raise ValueError("newer evidence, propose again")
+                    if not self.db.execute("""INSERT INTO sources
+                            SELECT id,source,scope,quote FROM proposals
+                            WHERE id=:id AND source=:source AND scope=:scope""", fields).rowcount:
+                        raise ValueError("proposal no longer pending")
+                    self.db.execute("DELETE FROM proposals WHERE id=?", (card.id,))
 
     def withdrawn(self, source):
         return self.db.execute("""SELECT 1 FROM withdrawn WHERE source=?
@@ -79,6 +155,8 @@ class Store:
     def revoke(self, source):
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO withdrawn VALUES(?)", (source,))
+            self.db.execute("DELETE FROM proposals WHERE source=?", (source,))
+            self.db.execute("DELETE FROM sources WHERE source=?", (source,))
             return self.db.execute("UPDATE cards SET revoked=1 WHERE source=?", (source,)).rowcount
 
     def visible(self, scope, subject, day):
@@ -94,11 +172,11 @@ class Store:
             fields = dict(row)
             del fields["revoked"]
             card = Card(**dict(fields, allowed=True))
-            prior = unique.get(card.key)
+            prior = unique.get(card.slot)
             if prior and (prior.value, prior.reason) != (card.value, card.reason):
-                conflicts.add(card.key)
-            unique[card.key] = card
-        return [c for k, c in unique.items() if k not in conflicts], conflicts
+                conflicts.add(card.slot)
+            unique[card.slot] = card
+        return [c for k, c in unique.items() if k not in conflicts], {k[2] for k in conflicts}
 
     def close(self):
         self.db.close()

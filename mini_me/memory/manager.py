@@ -21,10 +21,16 @@ class MemoryManager:
         self.graph = graph
         self.timeout = timeout
         self.graph_failed = False
-        self._pending = {}
 
-    def propose(self, text, *, source, scope, speaker, day, extract, authorized=False):
-        """Only trusted caller metadata controls provenance. Proposals expire on exit."""
+    def pending(self, scope):
+        return self.store.pending(scope)
+
+    def quote(self, card_id, scope):
+        return self.store.quote(card_id, scope)
+
+    def propose(self, text, *, source, scope, speaker, day, extract, authorized=False,
+                event_id="", entity_id="", occurred_at=None, privacy="private"):
+        """Only trusted caller metadata controls provenance. Only approved claims can enter retrieval."""
         if speaker != "本人" or authorized is not True or self.store.withdrawn(source):
             raise PermissionError("unauthorized report")
         if not source.strip() or not scope.strip() or not text.strip() or type(day) is not int:
@@ -35,18 +41,20 @@ class MemoryManager:
                     or claim.value not in claim.quote or claim.quote not in text):
                 raise ValueError("unanchored claim")
             card = Card(uuid4().hex, source, scope, claim.key, claim.value,
-                        recorded=day, since=day, status="tentative")
+                        recorded=day, since=day, status="tentative", event_id=event_id,
+                        entity_id=entity_id, occurred_at=occurred_at, privacy=privacy,
+                        kind="event" if event_id else "fact")
             batch[card.id] = (card, claim.quote)
         if self.store.withdrawn(source):
             raise PermissionError("withdrawn during extraction")
-        self._pending.update(batch)
+        self.store.stage(batch.values())
         return tuple(batch.values())
 
     def review(self, card_id, *, approve, replaces=""):
         """A reviewer chooses an explicit predecessor for a changed attribute."""
-        card, _ = self._pending[card_id]
+        card = self.store.proposal(card_id)
         if approve is False:
-            del self._pending[card_id]
+            self.store.reject(card_id)
             return None
         if approve is not True:
             raise ValueError("explicit approval required")
@@ -54,17 +62,15 @@ class MemoryManager:
             raise PermissionError("withdrawn source")
         revision = self.store.version()
         visible, conflicts = self.store.visible(card.scope, card.subject, card.since)
-        prior = next((c for c in visible if c.key == card.key), None)
+        prior = next((c for c in visible if c.slot == card.slot), None)
         if card.key in conflicts or replaces != (prior.id if prior else ""):
             raise ValueError("check current attribute before approval")
         active = replace(card, status="active", replaces=replaces)
-        self.store.put([active], expected_version=revision)
-        del self._pending[card_id]
+        self.store.put([active], expected_version=revision, approve_pending=True)
         return active
 
     def revoke(self, source):
         count = self.store.revoke(source)
-        self._pending = {k: v for k, v in self._pending.items() if v[0].source != source}
         self.search.close()
         return count
 

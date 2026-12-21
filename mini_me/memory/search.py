@@ -151,7 +151,8 @@ class Search:
         names = mentioned_values(question, (c.value for c in scoped))
         if scoped and _AT.match(question) and not names:
             return Evidence()
-        topics = {c.key.partition("/")[0] for c in scoped if c.value in names}
+        topics = {(c.event_id, c.entity_id, c.key.partition("/")[0])
+                  for c in scoped if c.value in names}
         attrs = {c.key.partition("/")[2] for c in self.cards.values()
                  if "/" in c.key and c.key.partition("/")[2] in question}
         explicit_topic = any("/" in self.cards[i].key for i in exact)
@@ -159,7 +160,8 @@ class Search:
             if len(topics) != 1:
                 return Evidence(conflict=True)
             exact = [i for i, c in self.cards.items()
-                     if c.key.partition("/")[0] in topics and c.key.partition("/")[2] in attrs]
+                     if (c.event_id, c.entity_id, c.key.partition("/")[0]) in topics
+                     and c.key.partition("/")[2] in attrs]
             if graph_ids:
                 exact = [i for i in exact if self.cards[i].id in graph_ids]
             if not exact:

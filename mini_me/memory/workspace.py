@@ -133,7 +133,9 @@ class Workspace:
             # The owner explicitly confirms this structured assertion in the UI.
             [(card, _)] = self.manager.propose(
                 quote, source=uuid4().hex, scope=view["scope"], speaker="本人",
-                day=view["day"], authorized=True, extract=lambda t: [Claim(key, value, t)])
+                day=view["day"], authorized=True, extract=lambda t: [Claim(key, value, t)],
+                event_id=payload.get("event_id", ""), entity_id=payload.get("entity_id", ""),
+                occurred_at=payload.get("occurred_at"), privacy=payload.get("privacy", "private"))
             try:
                 self.manager.review(card.id, approve=True, replaces=payload.get("replaces", ""))
             except ValueError:
