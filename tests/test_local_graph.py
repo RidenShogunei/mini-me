@@ -40,6 +40,11 @@ class LocalGraphTest(unittest.IsolatedAsyncioTestCase):
             await graph.add_triplet(subject, e2, room)
             await graph.add_triplet(subject, e2, room)
             await graph.add_triplet(other, e3, ball)
+            for key, value in [("周末/爱好", "游泳池"), ("周末/班级", "二班")]:
+                target = node("g-a", "Value", value)
+                await graph.add_triplet(subject, edge("g-a", key, key, subject, target), target)
+            longer = await graph.search("游泳池对应的班级是什么", group_ids=["g-a"])
+            self.assertEqual([hit["attributes"]["card_id"] for hit in longer], ["周末/班级"])
             self.assertEqual(saved.edges[0].attributes["card_id"], "c-swim")
             rows = graph._all(
                 "MATCH ()-[f:Fact {card_id: $cid}]->() RETURN f.card_id", {"cid": "c-room"}

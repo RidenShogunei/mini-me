@@ -9,12 +9,21 @@ from unittest.mock import Mock
 
 from mini_me.demo.__main__ import Engine, Handler, LocalServer
 from mini_me.memory.manager import Claim
+from mini_me.memory.search import mentioned_values, personal_question
 from mini_me.memory.workspace import Workspace
 
 HAS_GRAPH = all(importlib.util.find_spec(name) for name in ("graphiti_core", "real_ladybug"))
 
 
 class RouteTests(unittest.TestCase):
+    def test_single_owner_and_overlapping_names(self):
+        self.assertFalse(personal_question("同事在青石湖带什么装备", []))
+        self.assertFalse(personal_question("你的朋友喜欢什么", []))
+        self.assertTrue(personal_question("我的吉他是什么颜色", []))
+        names = ["青石", "青石湖"]
+        self.assertEqual(mentioned_values("在青石湖", names), {"青石湖"})
+        self.assertEqual(mentioned_values("青石与青石湖", names), set(names))
+
     def test_disabled_or_wrong_mode(self):
         engine = Engine(Path("."))
         engine.available = lambda: ["v8", "v7"]
@@ -85,18 +94,30 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(w.request(dict(action="extract", text="我住在杭州"))["claims"][0]["value"], "杭州")
         self.assertFalse(w.request(dict(action="list"))["cards"])
 
-    @unittest.skipUnless(HAS_GRAPH, "Ladybug + Graphiti")
-    def test_real_graph_rebuild(self):
-        w = Workspace(self.path, graph=True)
+    def check_topics(self, graph):
+        w = Workspace(self.path, graph=graph)
         self.addCleanup(w.close)
-        for key, value in [("露营/地点", "青石湖"), ("露营/装备", "天幕"), ("比赛/装备", "球鞋")]:
+        for key, value in [("露营/地点", "青石湖"), ("露营/装备", "天幕"),
+                           ("比赛/地点", "青石"), ("比赛/装备", "球鞋")]:
             w.request(dict(action="save", key=key, value=value))
         q = dict(action="query", question="在青石湖带什么装备")
+        for prefix in ("同事", "你的朋友", "小明", "你知道同事", "我同学"):
+            self.assertFalse(w.recall(prefix + q["question"]).cards)
+        self.assertIsNone(w.backend)
         answer = w.request(q)
-        self.assertTrue(answer["projected"])
+        self.assertEqual(answer["projected"], graph)
         self.assertFalse(w.manager.graph_failed)
         self.assertEqual([c["value"] for c in answer["cards"]], ["天幕"])
+        self.assertEqual([c.value for c in w.recall("我在青石带什么装备").cards], ["球鞋"])
+        self.assertTrue(w.recall("你在青石和青石湖带什么装备").conflict)
         w.request(dict(action="revoke", id=answer["cards"][0]["id"]))
         self.assertIsNone(w.backend)
         self.assertFalse(w.request(q)["cards"])
-        self.assertTrue(w.backend)
+        self.assertEqual(w.backend is not None, graph)
+
+    def test_lexical_topics(self):
+        self.check_topics(False)
+
+    @unittest.skipUnless(HAS_GRAPH, "Ladybug + Graphiti")
+    def test_real_graph_rebuild(self):
+        self.check_topics(True)

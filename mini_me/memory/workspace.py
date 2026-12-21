@@ -6,8 +6,8 @@ from datetime import date
 from uuid import uuid4
 
 from .manager import Claim, MemoryManager
-from .search import Search
-from .store import Store
+from .search import Search, personal_question
+from .store import Evidence, Store
 
 
 def field(payload, name, limit):
@@ -83,6 +83,10 @@ class Workspace:
 
     def _recall(self, question):
         view = self._view()
+        question = question.strip()
+        cards, _ = self.store.visible(**view)
+        if not personal_question(question, cards):
+            return Evidence()
         revision = (self.store.version(), view["day"])
         if self.use_graph and self.snapshot != revision:
             from .graphiti_index import GraphitiIndex

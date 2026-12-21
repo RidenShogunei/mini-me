@@ -47,6 +47,32 @@ def resolve(question, aliases):
     return None
 
 
+def personal_question(question, cards):
+    """The workbench has one owner, no directory of authorized third parties."""
+    q = question.strip().rstrip("？?。 ")
+    if not q or re.search(r"朋友|同事|同学|家人|邻居|同伴|父母|爸爸|妈妈|室友|"
+                          r"同桌|同僚|队友|别人|(?<!吉)他|她|你们|我们|谁的|知道|觉得", q):
+        return False
+    if any(q == c.key for c in cards):
+        return True
+    # No implicit owner for arbitrary names. Only allow elliptical location
+    # questions when they start with a known, visible value.
+    if q.startswith("在"):
+        return any("/" in c.key and len(c.value) >= 2 and q[1:].startswith(c.value)
+                   for c in cards)
+    q = re.sub(r"^(?:我|本人)", "你", q)
+    return resolve(q, {}) == "本人"
+
+
+def mentioned_values(question, values):
+    """Prefer the longest name at each position and keep separate mentions."""
+    names = {v for v in values if len(v) >= 2 and v in question}
+    if not names:
+        return set()
+    pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+    return set(re.findall(pattern, question))
+
+
 def terms(text):
     import jieba
     return [word.lower() for word in jieba.cut_for_search(text)
@@ -112,11 +138,15 @@ class Search:
             (" OR ".join('"' + w + '"' for w in words),))] if words else []
         # Named values constrain sibling attributes to their own explicit topics.
         # If an attribute was revoked, never substitute the same key from another event.
-        topics = {c.key.partition("/")[0] for c in self.cards.values()
-                  if "/" in c.key and len(c.value) >= 2 and c.value in question}
+        scoped = [c for c in self.cards.values() if "/" in c.key]
+        names = mentioned_values(question, (c.value for c in scoped))
+        topics = {c.key.partition("/")[0] for c in scoped if c.value in names}
         attrs = {c.key.partition("/")[2] for c in self.cards.values()
                  if "/" in c.key and c.key.partition("/")[2] in question}
-        if topics and attrs and not exact:
+        explicit_topic = any("/" in self.cards[i].key for i in exact)
+        if topics and not explicit_topic and (attrs or re.match(r"^(?:我|你|本人)?在", question)):
+            if len(topics) != 1:
+                return Evidence(conflict=True)
             exact = [i for i, c in self.cards.items()
                      if c.key.partition("/")[0] in topics and c.key.partition("/")[2] in attrs]
             if graph_ids:

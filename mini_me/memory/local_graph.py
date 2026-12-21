@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import real_ladybug as lbug
 
+from .search import mentioned_values
+
 
 class LocalGraph:
     def __init__(self, path):
@@ -69,7 +71,12 @@ class LocalGraph:
             "AND f.group_id = s.group_id AND r.topic <> '' AND r.topic = f.topic "
             "AND r.card_id <> f.card_id AND size(a.name) >= 2 AND contains($q, a.name) "
             "AND contains($q, f.attr) "
-            "RETURN DISTINCT f.group_id, f.card_id ORDER BY f.card_id LIMIT 20", params)
+            "RETURN DISTINCT f.group_id, f.card_id, a.name "
+            "ORDER BY a.name, f.card_id", params)
+        # Discard a partial place name if all its mentions are inside a longer one.
+        if related:
+            matched = mentioned_values(question, (row[2] for row in related))
+            related = [(group, cid) for group, cid, name in related if name in matched][:20]
         # Qualifying by an anchor is stricter than a global attribute match.
         direct = [] if related else self._all(
             "MATCH (s:Subject)-[f:Fact]->(v:Value) WHERE s.group_id IN $groups "
