@@ -32,6 +32,10 @@
             <input type="checkbox" role="switch" id="protection" checked>
             复读保护
           </label>
+          <label id="share-option" hidden>
+            <input type="checkbox" id="share-once">
+            允许本轮问题和可分享卡片发送至 <span id="rank-host"></span>
+          </label>
           <label id="memory-option" hidden>
             <input type="checkbox" role="switch" id="memory-use">
             查本人记忆
@@ -39,7 +43,7 @@
         </div>
         <details id="memory" hidden>
           <summary>本地记忆</summary>
-          <p>仅保存本人确认的资料。用“主题/属性”关联同一件事，例如“露营/地点”和“露营/装备”。查记忆只使用当前问题。</p>
+          <p>候选仅保存在本机，审核通过后才参与查询。用“主题/属性”关联同一件事，例如“露营/地点”和“露营/装备”。查记忆只使用当前问题。</p>
           <div id="extract-panel" hidden>
             <label for="report">本人自述（仅发送到本机提取模型）</label>
             <textarea id="report" maxlength="1500" rows="2"></textarea>
@@ -62,6 +66,12 @@
             <input id="memory-event" maxlength="128" placeholder="例如 trip1">
             <label for="memory-date">发生日（可选）</label>
             <input type="date" id="memory-date" max="9999-12-31">
+            <label for="memory-privacy">允许的数据用途</label>
+            <select id="memory-privacy">
+              <option value="private">仅本机</option>
+              <option value="shareable">可逐次授权分享</option>
+              <option value="public">公开资料（仍需本轮同意）</option>
+            </select>
             <label for="memory-key">属性名</label>
             <input id="memory-key" name="key" minlength="2" placeholder="例如 城市 或 露营/地点" maxlength="40" autocomplete="off" required>
             <label for="memory-value">内容</label>

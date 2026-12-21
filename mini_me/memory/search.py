@@ -132,7 +132,7 @@ class Search:
         self.snapshot = stamp
 
     def lookup(self, question, *, scope, subject, day, dense=False, threshold=0.64,
-               graph_ids=()):
+               graph_ids=(), limit=3):
         if not subject or not scope:
             return Evidence()
         self.prepare(scope, subject, day)
@@ -190,12 +190,12 @@ class Search:
         # visible() already resolves duplicates by attribute. One source may
         # establish several distinct attributes in the same sentence.
         chosen = []
-        for rid, _ in votes.most_common(10):
+        for rid, _ in votes.most_common(20):
             card = self.cards[rid]
             if exact and rid not in exact:
                 continue
             chosen.append(card)
-            if len(chosen) == 3:
+            if len(chosen) >= max(1, min(limit, 12)):
                 break
         if self.snapshot[0] != self.store.version():
             return Evidence()

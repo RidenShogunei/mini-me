@@ -23,7 +23,8 @@ def field(payload, name, limit):
 class Workspace:
     """Keep SQLite and the private graph on a single worker across HTTP requests."""
 
-    def __init__(self, folder, *, graph=False, extract_model=None, rewrite_model=None):
+    def __init__(self, folder, *, graph=False, extract_model=None, rewrite_model=None, router=None):
+        self.router = router
         self.rewrite = local_rewriter(rewrite_model) if rewrite_model else None
         self.extract = None
         self.http = None
@@ -83,8 +84,17 @@ class Workspace:
     def request(self, payload):
         return self.pool.submit(self._request, payload).result()
 
-    def recall(self, question):
-        return self.pool.submit(self._recall, question).result()
+    def recall(self, question, *, consent=False):
+        return self.pool.submit(self._rank, question, consent).result()
+
+    def _rank(self, question, consent):
+        version = self.store.version()
+        evidence = self._recall(question, rank=self.router is not None)
+        if version != self.store.version():
+            return Evidence()
+        if self.router and evidence.cards and not question.strip().startswith("对比"):
+            evidence = self.router.summarize(question, evidence, consent=consent)
+        return evidence if version == self.store.version() else Evidence()
 
     @staticmethod
     def _view():
@@ -93,7 +103,7 @@ class Workspace:
     def version(self):
         return self.pool.submit(self.store.version).result()
 
-    def _recall(self, question, day=None):
+    def _recall(self, question, day=None, *, rank=False):
         view = self._view()
         if day is not None:
             if type(day) is not int or not 1 <= day <= view["day"]:
@@ -123,7 +133,7 @@ class Workspace:
         if self.store.version() != revision[0]:
             return Evidence()
         if answer is None:
-            return asyncio.run(self.manager.lookup(question, **view))
+            return asyncio.run(self.manager.lookup(question, **view, limit=12 if rank else 3))
         if self.backend and answer.cards:
             group = self.manager.graph.group_id(view["scope"], view["subject"])
             try:

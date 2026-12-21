@@ -106,6 +106,9 @@ class Engine:
         models, messages = validate_request(payload, self.available())
         chat, thinking, protection = chat_options(payload)
         recall = payload.get("memory", False)
+        consent = payload.get("share_memory", False)
+        if type(consent) is not bool or consent and not recall:
+            raise ValueError("外发同意仅适用于本轮记忆查询")
         if type(recall) is not bool or (recall and (
                 not self.memory or not chat or models != ["v8"] or len(messages) != 1)):
             raise ValueError("记忆查询只支持已启用记忆的 V8 单条提问")
@@ -117,7 +120,7 @@ class Engine:
                             answers={}, seconds=0, thinking=thinking, protection=protection,
                             events=[{"stage": "排队", "elapsed": 0}])
             job_id = self.job["id"]
-        threading.Thread(target=self.generate, args=(models, messages, chat, thinking, protection, recall),
+        threading.Thread(target=self.generate, args=(models, messages, chat, thinking, protection, recall, consent),
                          daemon=True).start()
         return job_id
 
@@ -139,14 +142,14 @@ class Engine:
                 self.job = {}
             return result
 
-    def generate(self, models, messages, chat, thinking, protection, recall=False):
+    def generate(self, models, messages, chat, thinking, protection, recall=False, consent=False):
         started = time.monotonic()
         answers = {}
         try:
             if recall:
                 self.update(stage="核对本人记忆")
                 revision = self.memory.version()
-                evidence = self.memory.recall(messages[-1]["content"])
+                evidence = self.memory.recall(messages[-1]["content"], consent=consent)
                 if not evidence.cards:
                     self.update(stage="缺少可核实的记忆", memory_count=0,
                                 answers={"v8": dict(text=evidence.guard(""), ended=True)})
@@ -248,7 +251,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {})
         engine = self.server.engine
         if self.path == "/api/status":
-            return self.send(200, dict(app="mini-me", models=engine.available(), chat="/chat",
+            router = engine.memory.router if engine.memory else None
+            return self.send(200, dict(destination=router.destination if router and router.external else "",
+                                       app="mini-me", models=engine.available(), chat="/chat",
                                        chat_options=True, memory=engine.memory is not None,
                                        extract=bool(engine.memory and engine.memory.extract)))
         if self.path == "/api/examples":
@@ -292,10 +297,14 @@ def main():
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--memory-dir", type=Path, help="启用个人记忆，指定仓库外的私有目录")
     parser.add_argument("--graph", action="store_true", help="使用本地临时图索引")
+    parser.add_argument("--rank-model", help="根据证据编号排序的模型")
+    parser.add_argument("--rank-url", help="自选 HTTPS 聊天接口，默认使用本机服务")
     parser.add_argument("--rewrite-model", help="使用本机模型对难以识别的本人问题提取属性")
     parser.add_argument("--extract-model", help="使用本机 127.0.0.1:11434 的工具调用模型提取候选")
     args = parser.parse_args()
-    if (args.graph or args.extract_model or args.rewrite_model) and not args.memory_dir:
+    if args.rank_url and not args.rank_model:
+        parser.error("需要 --rank-model")
+    if (args.graph or args.extract_model or args.rewrite_model or args.rank_model) and not args.memory_dir:
         parser.error("图谱或提取模型需要 --memory-dir")
     if args.memory_dir and (args.memory_dir.resolve().is_relative_to(HERE.parents[1])
                             or (args.memory_dir / "personal.sqlite").is_symlink()):
@@ -323,7 +332,9 @@ def main():
         memory = None
         if args.memory_dir:
             from mini_me.memory.workspace import Workspace
-            memory = Workspace(args.memory_dir.resolve(), graph=args.graph,
+            from mini_me.memory.router import chat_router
+            router = chat_router(args.rank_model, args.rank_url) if args.rank_model else None
+            memory = Workspace(args.memory_dir.resolve(), graph=args.graph, router=router,
                                extract_model=args.extract_model, rewrite_model=args.rewrite_model)
         try:
             server.engine = Engine(args.root.resolve(), memory)
