@@ -83,7 +83,8 @@ def prompt_ids(tok, messages, *, v8, thinking, protection):
 
 
 class Engine:
-    def __init__(self, root):
+    def __init__(self, root, memory=None):
+        self.memory = memory
         self.root = root
         self.v8_base = root.parent / "base-check" / "models" / "Qwen3.5-4B"
         self.base = None
@@ -104,6 +105,10 @@ class Engine:
     def start(self, payload):
         models, messages = validate_request(payload, self.available())
         chat, thinking, protection = chat_options(payload)
+        recall = payload.get("memory", False)
+        if type(recall) is not bool or (recall and (
+                not self.memory or not chat or models != ["v8"] or len(messages) != 1)):
+            raise ValueError("记忆查询只支持已启用记忆的 V8 单条提问")
         with self.guard:
             if self.job.get("running"):
                 raise ValueError("已有生成任务正在运行")
@@ -112,7 +117,7 @@ class Engine:
                             answers={}, seconds=0, thinking=thinking, protection=protection,
                             events=[{"stage": "排队", "elapsed": 0}])
             job_id = self.job["id"]
-        threading.Thread(target=self.generate, args=(models, messages, chat, thinking, protection),
+        threading.Thread(target=self.generate, args=(models, messages, chat, thinking, protection, recall),
                          daemon=True).start()
         return job_id
 
@@ -123,10 +128,28 @@ class Engine:
                 self.job["events"] = [*self.job["events"], event]
             self.job.update(values)
 
-    def generate(self, models, messages, chat, thinking, protection):
+    def memory_request(self, payload):
+        with self.guard:
+            if not self.memory or self.job.get("running"):
+                raise ValueError("请先启用记忆并等待生成完成")
+            if not isinstance(payload, dict):
+                raise ValueError("记忆请求格式无效")
+            result = self.memory.request(payload)
+            if payload.get("action") in ("save", "revoke"):
+                self.job = {}
+            return result
+
+    def generate(self, models, messages, chat, thinking, protection, recall=False):
         started = time.monotonic()
         answers = {}
         try:
+            if recall:
+                self.update(stage="核对本人记忆")
+                evidence = self.memory.recall(messages[-1]["content"])
+                if not evidence.cards:
+                    self.update(stage="缺少可核实的记忆", memory_count=0,
+                                answers={"v8": dict(text=evidence.guard(""), ended=True)})
+                    return
             from peft import PeftModel
             import torch
             from mini_me.sft.adapter import quantized
@@ -141,6 +164,12 @@ class Engine:
                 self.base, self.tok = base, None
             self.update(stage="加载分词器")
             self.tok = self.tok or tokenizer(base)
+            if recall:
+                evidence = evidence.limited(self.tok, changes=True)
+                if not evidence.cards:
+                    raise ValueError("没有适合当前窗口的记忆")
+                self.update(memory_count=len(evidence.cards))
+                messages = [dict(role="system", content=evidence.context(changes=True)), *messages]
             ids = prompt_ids(self.tok, messages, v8=v8, thinking=thinking, protection=protection)
             budget = 768 if thinking else 192
             if len(ids) + budget > 4096:
@@ -182,6 +211,8 @@ class Engine:
                                                    thinking=thinking, protection=protection)
                     else:
                         answers[name] = decode(self.model, self.tok, [ids], 192)[0]
+                if recall:
+                    answers[name]["text"] = evidence.guard(answers[name]["text"])
                 self.update(answers=dict(answers))
             self.update(stage="已完成")
         except Exception as exc:
@@ -215,7 +246,8 @@ class Handler(BaseHTTPRequestHandler):
         engine = self.server.engine
         if self.path == "/api/status":
             return self.send(200, dict(app="mini-me", models=engine.available(), chat="/chat",
-                                       chat_options=True))
+                                       chat_options=True, memory=engine.memory is not None,
+                                       extract=bool(engine.memory and engine.memory.extract)))
         if self.path == "/api/examples":
             path = engine.root / "context-v6" / "examples.json"
             return self.send(200, read(path) if path.is_file() else [])
@@ -234,13 +266,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local() or self.headers.get("Origin") != "http://" + self.server.host:
             return self.send(403, {})
-        if self.path != "/api/generate" or self.headers.get_content_type() != "application/json":
+        if self.path not in ("/api/generate", "/api/memory") or self.headers.get_content_type() != "application/json":
             return self.send(404, {})
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 131072:
                 return self.send(413, {})
-            job = self.server.engine.start(json.loads(self.rfile.read(length)))
+            payload = json.loads(self.rfile.read(length))
+            if self.path == "/api/memory":
+                return self.send(200, self.server.engine.memory_request(payload))
+            job = self.server.engine.start(payload)
             self.send(202, {"id": job})
         except (ValueError, KeyError, TypeError) as exc:
             self.send(400, {"error": str(exc)})
@@ -252,7 +287,15 @@ def main():
                         str(HERE.parents[2] / "Mini-Me-Local" / "sft")))
     parser.add_argument("--port", type=int, default=8786)
     parser.add_argument("--open", action="store_true")
+    parser.add_argument("--memory-dir", type=Path, help="启用个人记忆，指定仓库外的私有目录")
+    parser.add_argument("--graph", action="store_true", help="使用本地临时图索引")
+    parser.add_argument("--extract-model", help="使用本机 127.0.0.1:11434 的工具调用模型提取候选")
     args = parser.parse_args()
+    if (args.graph or args.extract_model) and not args.memory_dir:
+        parser.error("图谱或提取模型需要 --memory-dir")
+    if args.memory_dir and (args.memory_dir.resolve().is_relative_to(HERE.parents[1])
+                            or (args.memory_dir / "personal.sqlite").is_symlink()):
+        parser.error("记忆目录必须位于项目之外")
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false")
     from urllib.request import urlopen
     for port in (args.port, args.port + 1):
@@ -265,19 +308,28 @@ def main():
                 status = json.load(resp)
             if status.get("app") != "mini-me":
                 raise RuntimeError("端口已被其他程序使用")
-            if status.get("chat_options"):
+            if status.get("chat_options") and not args.memory_dir and not status.get("memory"):
                 if args.open:
                     webbrowser.open(url + "/chat")
                 return
     else:
         raise RuntimeError("两个端口都在运行早期版本的工作台")
     server.host = f"127.0.0.1:{server.server_port}"
-    server.engine = Engine(args.root.resolve())
-    print("Mini-Me  " + url, flush=True)
-    if args.open:
-        webbrowser.open(url + "/chat")
     with server:
-        server.serve_forever()
+        memory = None
+        if args.memory_dir:
+            from mini_me.memory.workspace import Workspace
+            memory = Workspace(args.memory_dir.resolve(), graph=args.graph,
+                               extract_model=args.extract_model)
+        try:
+            server.engine = Engine(args.root.resolve(), memory)
+            print("Mini-Me  " + url, flush=True)
+            if args.open:
+                webbrowser.open(url + "/chat")
+            server.serve_forever()
+        finally:
+            if memory:
+                memory.close()
 
 
 if __name__ == "__main__":

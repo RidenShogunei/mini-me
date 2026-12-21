@@ -39,13 +39,21 @@ class Store:
             replaces TEXT, reason TEXT, status TEXT, allowed INTEGER, revoked INTEGER DEFAULT 0
         )""")
         self.db.execute("CREATE INDEX IF NOT EXISTS pool ON cards(scope,subject,key)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS by_source ON cards(source,revoked)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS withdrawn(source TEXT PRIMARY KEY)")
 
     def version(self):
         return self.db.total_changes, self.db.execute("PRAGMA data_version").fetchone()[0]
 
-    def put(self, cards):
+    def put(self, cards, *, expected_version=None):
         with self.db:
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            if expected_version is not None and expected_version != self.version():
+                raise ValueError("concurrent change, review again")
             for card in cards:
+                if self.withdrawn(card.source):
+                    raise ValueError("withdrawn source")
                 fields = asdict(card)
                 if (any(not fields[k].strip() for k in ("id", "source", "scope", "key",
                                                          "value", "subject"))
@@ -63,8 +71,14 @@ class Store:
                     :id,:source,:scope,:key,:value,:subject,:kind,:recorded,:since,:until,
                     :replaces,:reason,:status,:allowed,0)""", fields)
 
+    def withdrawn(self, source):
+        return self.db.execute("""SELECT 1 FROM withdrawn WHERE source=?
+            UNION ALL SELECT 1 FROM cards WHERE source=? AND revoked=1 LIMIT 1""",
+                               (source, source)).fetchone() is not None
+
     def revoke(self, source):
         with self.db:
+            self.db.execute("INSERT OR IGNORE INTO withdrawn VALUES(?)", (source,))
             return self.db.execute("UPDATE cards SET revoked=1 WHERE source=?", (source,)).rowcount
 
     def visible(self, scope, subject, day):

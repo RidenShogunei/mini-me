@@ -47,6 +47,41 @@ def resolve(question, aliases):
     return None
 
 
+_AT = re.compile(r"^(?:我|你|本人)?在")
+
+
+def personal_question(question, cards):
+    """The workbench has one owner, no directory of authorized third parties."""
+    q = question.strip().rstrip("？?。 ")
+    if not q or re.search(r"朋友|同事|同学|家人|邻居|同伴|父母|爸爸|妈妈|室友|"
+                          r"同桌|同僚|队友|领导|上司|老板|别人|(?<!吉)他|她|你们|我们|谁的|知道|觉得", q):
+        return False
+    if any(q == c.key for c in cards):
+        return True
+    if _AT.match(q):
+        return bool(mentioned_values(q, (c.value for c in cards if "/" in c.key)))
+    q = re.sub(r"^(?:我|本人)", "你", q)
+    return resolve(q, {}) == "本人"
+
+
+def mentioned_values(question, values):
+    """Prefer the longest name at each position and keep separate mentions."""
+    names = {v for v in values if len(v) >= 2 and v in question}
+    if not names:
+        return set()
+    if at := _AT.match(question):
+        # Parse the location independently of the index. A withdrawn or unknown
+        # 青石湖 must never turn into a query about the shorter name 青石.
+        place = re.split(r"(?:需要|应该|要|该)?(?:带|用|穿|准备|拿|选)|的|[，,：:]",
+                         question[at.end():], maxsplit=1)[0].strip()
+        if place in names:
+            return {place}
+        requested = {s.strip() for s in re.split(r"和|与|、|以及", place)}
+        return requested if requested <= names else set()
+    pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+    return set(re.findall(pattern, question))
+
+
 def terms(text):
     import jieba
     return [word.lower() for word in jieba.cut_for_search(text)
@@ -96,7 +131,8 @@ class Search:
         self.cache[stamp] = self.index, self.cards, self.conflicts, self.matrix
         self.snapshot = stamp
 
-    def lookup(self, question, *, scope, subject, day, dense=False, threshold=0.64):
+    def lookup(self, question, *, scope, subject, day, dense=False, threshold=0.64,
+               graph_ids=()):
         if not subject or not scope:
             return Evidence()
         self.prepare(scope, subject, day)
@@ -109,7 +145,31 @@ class Search:
         lexical = [r[0] for r in self.index.execute(
             "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY rank,rowid LIMIT 20",
             (" OR ".join('"' + w + '"' for w in words),))] if words else []
+        # Named values constrain sibling attributes to their own explicit topics.
+        # If an attribute was revoked, never substitute the same key from another event.
+        scoped = [c for c in self.cards.values() if "/" in c.key]
+        names = mentioned_values(question, (c.value for c in scoped))
+        if scoped and _AT.match(question) and not names:
+            return Evidence()
+        topics = {c.key.partition("/")[0] for c in scoped if c.value in names}
+        attrs = {c.key.partition("/")[2] for c in self.cards.values()
+                 if "/" in c.key and c.key.partition("/")[2] in question}
+        explicit_topic = any("/" in self.cards[i].key for i in exact)
+        if topics and not explicit_topic and (attrs or _AT.match(question)):
+            if len(topics) != 1:
+                return Evidence(conflict=True)
+            exact = [i for i, c in self.cards.items()
+                     if c.key.partition("/")[0] in topics and c.key.partition("/")[2] in attrs]
+            if graph_ids:
+                exact = [i for i in exact if self.cards[i].id in graph_ids]
+            if not exact:
+                return Evidence()
         ranks = [exact[:20], lexical]
+        if graph_ids and not exact:
+            # Never pass graph text into prompts. Resolve against this visible snapshot.
+            visible = {c.id: i for i, c in self.cards.items()}
+            ranks.append(list(dict.fromkeys(visible[cid] for cid in graph_ids
+                                            if cid in visible))[:20])
         if dense:
             import numpy as np
             scores = self.matrix @ self.encoder.encode([question], query=True)[0]
@@ -119,14 +179,14 @@ class Search:
         for route in ranks:
             for n, rid in enumerate(route, 1):
                 votes[rid] += 1 / (60 + n)
-        chosen, seen = [], set()
+        # visible() already resolves duplicates by attribute. One source may
+        # establish several distinct attributes in the same sentence.
+        chosen = []
         for rid, _ in votes.most_common(10):
             card = self.cards[rid]
             if exact and rid not in exact:
                 continue
-            if card.source not in seen:
-                chosen.append(card)
-                seen.add(card.source)
+            chosen.append(card)
             if len(chosen) == 3:
                 break
         if self.snapshot[0] != self.store.version():
