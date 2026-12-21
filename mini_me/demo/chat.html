@@ -6,6 +6,7 @@
     <title>Mini-Me · 直接聊天</title>
     <link rel="stylesheet" href="/app.css">
     <link rel="stylesheet" href="/workspace.css">
+    <script defer src="/routes.js"></script>
     <script defer src="/workspace.js"></script>
     <script defer src="/chat.js"></script>
   </head>
@@ -20,11 +21,17 @@
         <a href="#chat" data-icon="chat">对话</a>
         <a href="#record" data-icon="pen">记录经历</a>
         <a href="#review" data-icon="check">记忆审核</a>
-        <small>Hindsight</small>
+        <small>记忆空间</small>
+        <a href="#overview" data-icon="grid">记忆库概览</a>
         <a href="#facts" data-icon="layers" aria-label="我的记忆"><span>我的记忆<em>星座图 · 表格 · 时间线</em></span></a>
         <a href="#graph" data-icon="graph">关系图谱</a>
         <a href="#documents" data-icon="file">原始文档</a>
-        <a href="#overview" data-icon="grid">记忆库概览</a>
+        <a href="#pages" data-icon="book">知识页面</a>
+        <small>分析与管理</small>
+        <a href="#recall" data-icon="search">检索分析</a>
+        <a href="#reflect" data-icon="spark">综合反思</a>
+        <a href="#profile" data-icon="config">记忆库配置</a>
+        <a href="#dashboard" data-icon="banks">全部记忆库</a>
       </nav>
       <div class="rail-foot">
         <a href="#settings" data-icon="tune">模型设置</a>
@@ -35,8 +42,8 @@
       <button id="menu" aria-label="切换导航" data-icon="menu" type="button"></button>
       <strong id="page-title"></strong>
       <div id="browse" hidden>
-        <label for="bank">导航至</label>
-        <select id="bank" aria-label="打开记忆库"></select>
+        <select id="bank" aria-label="切换浏览库"></select>
+        <button id="native-tools" aria-label="更多工具" title="更多工具" aria-pressed="false" data-icon="more" hidden></button>
         <button id="reload" aria-label="重新载入" title="重新载入" data-icon="reload"></button>
         <a id="native" target="_blank" rel="noopener noreferrer" title="独立打开 Hindsight" aria-label="独立打开 Hindsight" data-icon="arrow"></a>
       </div>
@@ -180,14 +187,15 @@
         </div>
       </section>
       <section id="explorer" hidden>
-        <div id="admin-note">管理台含未审核内容，操作以 Hindsight 内所选库为准，可能产生费用。切换浏览库不影响对话。</div>
+        <div id="admin-note" data-icon="info">可查看未审核内容，切换浏览库不影响对话。直接导入、检索或反思可能产生费用。</div>
+        <p id="embed-status" role="status" hidden></p>
         <div id="empty" hidden>
           <h2 id="empty-title"></h2>
           <p id="empty-note"></p>
           <a href="#record">记录经历 →</a>
           <button id="sample" class="sub" hidden>浏览测试库</button>
         </div>
-        <iframe id="control" title="Hindsight 记忆管理台" hidden referrerpolicy="no-referrer"></iframe>
+        <iframe id="control" title="记忆空间" hidden referrerpolicy="origin" allow="fullscreen"></iframe>
       </section>
     </main>
   </body>

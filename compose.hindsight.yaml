@@ -7,6 +7,8 @@ services:
       - "127.0.0.1:9994:9999"
     volumes:
       - memory:/home/hindsight/.pg0
+      # Next.js excludes /img/ from locale redirects. Expose only the embed adapter.
+      - "./mini_me/demo/hindsight:/app/control-plane/public/img/mini-me:ro"
       - "${MINIME_MODEL_DIR:?Provide a local model folder}/bge-m3:/models/bge-m3:ro"
       - "${MINIME_MODEL_DIR:?Provide a local model folder}/hs-rerank-1:/models/hs-rerank-1:ro"
     environment:

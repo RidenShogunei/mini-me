@@ -3,7 +3,7 @@
 // Only the V4 status response activates the workbench. Keep chat.js in charge of
 // the conversation, inference settings, consent and approval controls.
 const workspace = (() => {
-  const views = {overview: "home", facts: "data", documents: "documents", graph: "entities"};
+  const {views, url, parse} = workbenchRoutes;
   const icons = {
     chat: "M5 18a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-7l-6 4z M8 9h8 M8 13h5",
     pen: "M4 16 16 4l4 4L8 20l-5 1z M13 7l4 4 M13 20h8",
@@ -12,12 +12,19 @@ const workspace = (() => {
     graph: "M15 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M8 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M22 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M10 8 6 15 M14 8l4 7 M8 18h8",
     file: "M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6 M9 16h6",
     grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+    book: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15",
+    search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6",
+    spark: "M10 3Q9 11 2 12q7 1 8 9 1-8 8-9-7-1-8-9Z M19 2v6 M16 5h6",
+    config: "M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3",
+    banks: "M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6 M3 12a9 3 0 0 0 18 0",
+    more: "M5 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M19 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2",
+    info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v5 M12 7.5v.5",
     menu: "M3 5h18 M3 12h18 M3 19h18",
     arrow: "M6 18 18 6 M6 6h12v12",
     reload: "M20 5v6h-6 M20 11a8 8 0 1 0-2 7",
     tune: "M3 7h3m4 0h11M3 17h11m4 0h3 M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
   };
-  let bank, page, base, navigation = 0;
+  let bank, page, base, fallbackTimer, navigation = 0;
 
   function sourceLink(source) {
     const link = document.createElement("a");
@@ -61,13 +68,76 @@ const workspace = (() => {
     byId("sample").onclick = () => go(sample);
   }
 
+  function linkBank() {
+    for (const link of byId("rail").querySelectorAll("nav a")) {
+      const key = link.hash.slice(1).split("?")[0];
+      if (Object.hasOwn(views, key) && key !== "dashboard") {
+        link.href = "#" + key + "?" + new URLSearchParams({bank});
+      }
+    }
+    byId("bank").hidden = page === "dashboard";
+    byId("bank").value = bank;
+  }
+
+  function markPage(target) {
+    const links = [...byId("rail").querySelectorAll('a[href^="#"]:not(.brand)')];
+    const active = links.find(link => link.hash.split("?")[0] === "#" + target) || links[0];
+    page = active.hash.slice(1).split("?")[0];
+    for (const link of links) {
+      if (link === active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    const title = active.getAttribute("aria-label") || active.textContent;
+    byId("page-title").textContent = title;
+    document.title = title + " · Mini-Me";
+    byId("control").title = "Mini-Me · " + title;
+  }
+
+  function nativeView(event) {
+    const frame = byId("control");
+    if (event.origin !== new URL(base).origin || event.source !== frame.contentWindow ||
+        frame.hidden || byId("explorer").hidden) return;
+    if (event.data?.type === "mini-me:ready") {
+      clearTimeout(fallbackTimer);
+      return;
+    }
+    if (event.data?.type === "mini-me:unstyled") {
+      byId("embed-status").textContent = "未能加载工作台样式，当前显示原生界面。";
+      byId("embed-status").hidden = false;
+      byId("native-tools").hidden = true;
+      return;
+    }
+    if (event.data?.type !== "mini-me:view") return;
+    const state = parse(base, event.data.target);
+    clearTimeout(fallbackTimer);
+    byId("embed-status").hidden = true;
+    byId("native-tools").hidden = false;
+    if (!state || (state.page === page && (!state.bank || state.bank === bank))) return;
+    // An internal link (including a dashboard row) already performed the navigation.
+    // Keep the active tab, bank and address in sync without remounting the document.
+    markPage(state.page);
+    if (state.bank) {
+      bank = state.bank;
+      const select = byId("bank");
+      if (![...select.options].some(item => item.value === bank)) select.add(new Option(bank, bank));
+    }
+    linkBank();
+    byId("native").href = url(base, page, state.bank);
+    history.replaceState(null, "", "#" + page + (state.bank ? "?" + new URLSearchParams({bank}) : ""));
+  }
+
   async function explore(query) {
     const stamp = navigation;
     const frame = byId("control");
     const select = byId("bank");
-    frame.hidden = byId("empty").hidden = true;
-    byId("native").href = base + "/zh-CN/dashboard";
+    const status = byId("embed-status");
+    frame.hidden = byId("empty").hidden = byId("native-tools").hidden = true;
+    byId("native-tools").setAttribute("aria-pressed", "false");
+    byId("native").href = url(base, "dashboard");
     select.disabled = true;
+    select.hidden = page === "dashboard";
+    status.hidden = false;
+    status.textContent = "正在连接记忆库…";
     try {
       const {banks} = await hsAction("banks");
       if (stamp !== navigation) return;
@@ -76,48 +146,45 @@ const workspace = (() => {
       select.replaceChildren(...[...new Set([hs.bank, ...banks])].map(id =>
         new Option(id === hs.bank ? "个人库 · " + id : id.startsWith("mm-test-") ?
           "测试库 · " + id.slice(8) : id, id)));
-      select.value = bank;
       select.disabled = false;
-      for (const link of byId("rail").querySelectorAll("nav a")) {
-        const key = link.hash.slice(1).split("?")[0];
-        if (Object.hasOwn(views, key)) link.href = "#" + key + "?" + new URLSearchParams({bank});
-      }
-      if (!banks.includes(bank)) {
+      linkBank();
+      if (page !== "dashboard" && !banks.includes(bank)) {
+        status.hidden = true;
         empty("个人库还没有记忆", "导入第一段经历后，就可以在这里浏览。聊天只使用审核通过的事实。",
           banks.find(id => id.startsWith("mm-test-")));
         return;
       }
-      const url = new URL("/zh-CN/banks/" + encodeURIComponent(bank), base);
-      url.searchParams.set("view", views[page]);
+      const params = new URLSearchParams({page});
+      if (page !== "dashboard") params.set("bank", bank);
       if (page === "documents" && bank === hs.bank && /^[a-f0-9]{32}$/.test(query.get("document"))) {
-        url.searchParams.set("document", query.get("document"));
+        params.set("document", query.get("document"));
       }
-      byId("native").href = url.href;
-      frame.title = "Hindsight · " + byId("page-title").textContent;
-      // Discard the previous admin document before changing the bank label.
+      const nativeUrl = url(base, page, params.get("bank"), params.get("document"));
+      byId("native").href = nativeUrl;
       const next = frame.cloneNode(false);
-      next.src = url.href;
+      next.src = base + "/img/mini-me/frame.html#" + params;
       next.hidden = false;
       frame.replaceWith(next);
+      // A separately managed or older control plane might lack the adapter.
+      fallbackTimer = setTimeout(() => {
+        if (stamp !== navigation) return;
+        next.src = nativeUrl;
+        status.textContent = "未连接到统一导航，已切换到原生界面。可用右上角箭头独立打开。";
+      }, 12000);
     } catch (error) {
-      if (stamp === navigation) empty("暂时无法读取记忆库", error.message + "，请稍后重新载入。");
+      if (stamp !== navigation) return;
+      status.hidden = true;
+      empty("暂时无法读取记忆库", error.message + "，请稍后重新载入。");
     }
   }
 
   function route() {
     ++navigation;
+    clearTimeout(fallbackTimer);
     const [target, params] = location.hash.slice(1).split("?");
-    const links = [...byId("rail").querySelectorAll('a[href^="#"]:not(.brand)')];
-    const active = links.find(link => link.hash.split("?")[0] === "#" + target) || links[0];
-    page = active.hash.slice(1).split("?")[0];
+    markPage(target);
     const browsing = Object.hasOwn(views, page);
     document.body.classList.remove("nav-open");
-    for (const link of links) {
-      if (link === active) link.setAttribute("aria-current", "page");
-      else link.removeAttribute("aria-current");
-    }
-    byId("page-title").textContent = active.getAttribute("aria-label") || active.textContent;
-    document.title = byId("page-title").textContent + " · Mini-Me";
     byId("personal").hidden = browsing;
     byId("browse").hidden = byId("explorer").hidden = !browsing;
     document.querySelector(".chat > .panel").hidden = browsing;
@@ -154,6 +221,13 @@ const workspace = (() => {
     byId("rail").onclick = () => document.body.classList.remove("nav-open");
     byId("bank").onchange = event => go(event.target.value);
     byId("reload").onclick = route;
+    byId("native-tools").onclick = event => {
+      const toggle = event.currentTarget;
+      const open = toggle.getAttribute("aria-pressed") !== "true";
+      toggle.setAttribute("aria-pressed", String(open));
+      byId("control").contentWindow.postMessage({type: "mini-me:tools", open}, base);
+    };
+    window.addEventListener("message", nativeView);
     window.addEventListener("hashchange", route);
     route();
   }

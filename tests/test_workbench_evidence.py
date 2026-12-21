@@ -102,7 +102,8 @@ class HttpWorkbenchTests(unittest.TestCase):
 
     def test_workspace_assets_missing_or_served(self):
         server = self._serve(hindsight=True)
-        for path, mime in [("/workspace.js", "text/javascript"), ("/workspace.css", "text/css")]:
+        for path, mime in [("/workspace.js", "text/javascript"), ("/routes.js", "text/javascript"),
+                           ("/workspace.css", "text/css")]:
             with patch.object(demo, "HERE", self.here):
                 self.assertEqual(self._get(server, path)[0], 404)
             status, headers, body = self._get(server, path)

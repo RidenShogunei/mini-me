@@ -352,6 +352,7 @@ class Handler(BaseHTTPRequestHandler):
         assets = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
                   "/app.js": ("app.js", "text/javascript"), "/chat": ("chat.html", "text/html"),
                   "/chat.js": ("chat.js", "text/javascript"),
+                  "/routes.js": ("hindsight/routes.js", "text/javascript"),
                   "/workspace.js": ("workspace.js", "text/javascript"),
                   "/workspace.css": ("workspace.css", "text/css")}
         if self.path not in assets:
