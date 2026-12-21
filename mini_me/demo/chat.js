@@ -9,6 +9,12 @@ const memoryUse = byId("memory-use");
 const chats = Object.fromEntries([...model.options].map(({value}) => [value, []]));
 let busy = false;
 let memoryEnabled = false;
+let agentEnabled = false;
+const toolLabels = {
+  resolve: "目录复查", search: "搜索", related: "关联", timeline: "时间线", finish: "选取", abstain: "缺证", conflict: "冲突",
+  first: "最早", last: "最近", compare: "对比", unclear: "待确认", unrelated: "无关", focus: "核对",
+};
+const toolPath = (trace) => (trace || []).map(name => toolLabels[name] || name).join(" → ");
 let routeId = "";
 let memoryReplaceId = "";
 let editingCard = null;
@@ -210,13 +216,19 @@ byId("extract").onclick = async () => {
   const text = byId("report").value.trim();
   if (busy || memoryBusy || !text) return;
   setMemoryBusy(true);
+  byId("memory-note").textContent = "本机正在提取候选…";
   const list = byId("suggestions");
   list.replaceChildren();
   try {
     const result = await request("/api/memory", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({action: "extract", text}),
+      body: JSON.stringify({action: agentEnabled ? "propose" : "extract", text}),
     });
+    if (agentEnabled) {
+      await refreshPending();
+      byId("memory-note").textContent = result.claims.length ? "候选已存入待审列表，核对后勾选通过" : "未提取到明确事实";
+      return;
+    }
     byId("memory-note").textContent = result.claims.length ? "请核对原文后填入并保存" : "未提取到明确事实";
     for (const claim of result.claims) {
       const li = document.createElement("li");
@@ -274,7 +286,9 @@ byId("memory-query").onclick = async () => {
   if (busy || memoryBusy) return;
   const question = byId("memory-question").value.trim();
   if (!question) return;
-  byId("memory-note").textContent = "";
+  byId("memory-preview").replaceChildren();
+  byId("memory-preview-graph").textContent = "";
+  byId("memory-note").textContent = "正在检索…";
   setMemoryBusy(true);
   try {
     const result = await request("/api/memory", {
@@ -283,7 +297,8 @@ byId("memory-query").onclick = async () => {
       body: JSON.stringify({action: "query", question}),
     });
     paintCards(byId("memory-preview"), result.cards, false);
-    byId("memory-preview-graph").textContent = result.projected ? "已启用图谱检索" : "本次使用本地全文检索";
+    byId("memory-note").textContent = result.cards.length ? "" : "没有可确认的记忆";
+    byId("memory-preview-graph").textContent = agentEnabled ? toolPath(result.trace) : result.projected ? "已启用图谱检索" : "本次使用本地全文检索";
   } catch (error) {
     byId("memory-note").textContent = error.message;
   } finally {
@@ -404,6 +419,9 @@ byId("compose").onsubmit = async (event) => {
         if (!answer?.text.trim()) throw Error("模型返回了空消息，请重新发送。");
         const settings = [
           useMemory ? "记忆 " + job.memory_count + " 条" : "",
+          toolPath(job.memory_trace),
+          answer.generation_failed ? "生成未完成" : "",
+          answer.evidence_fallback ? "按原记录展示" : "",
           job.thinking ? "Thinking" : "直接回答",
           job.protection ? "复读保护开" : "复读保护关",
           answer.status === "budgeted" ? "思考达到上限" : "",
@@ -448,6 +466,11 @@ message.onkeydown = (event) => {
     const status = await request("/api/status");
     const models = status.models;
     byId("extract-panel").hidden = !status.extract;
+    agentEnabled = status.agent === true;
+    if (agentEnabled) {
+      byId("agent-note").hidden = false;
+      byId("extract").textContent = "提取并加入待审";
+    }
     memoryEnabled = status.memory === true;
     routeId = status.route_id || "";
     byId("share-option").hidden = !status.destination;

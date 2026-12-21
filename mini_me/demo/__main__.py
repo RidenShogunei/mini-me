@@ -82,6 +82,18 @@ def prompt_ids(tok, messages, *, v8, thinking, protection):
     return encoded if isinstance(encoded, list) else encoded["input_ids"]
 
 
+def _chat_with_evidence(*args, agent_recall, **kwargs):
+    try:
+        return chat_reply(*args, **kwargs)
+    except ValueError as exc:
+        # Only recover from known output failures. The caller must still recheck
+        # the snapshot before rendering any stored value.
+        if not agent_recall or not str(exc).startswith(
+                ("思考未正常结束，", "回复格式异常，", "模型仍在重复，")):
+            raise
+        return dict(text="", ended=True, generation_failed=True)
+
+
 class Engine:
     def __init__(self, root, memory=None):
         self.memory = memory
@@ -120,6 +132,10 @@ class Engine:
         with self.guard:
             if self.job.get("running"):
                 raise ValueError("已有生成任务正在运行")
+            agent = getattr(self.memory, "agent", None)
+            if (agent and agent.serial
+                    and self.memory.job is not None and not self.memory.job.done()):
+                raise ValueError("本机正在整理记忆，等待整理完成后再发送")
             self.started = time.monotonic()
             self.job = dict(id=secrets.token_hex(12), running=True, stage="排队",
                             answers={}, seconds=0, thinking=thinking, protection=protection,
@@ -136,12 +152,23 @@ class Engine:
                 self.job["events"] = [*self.job["events"], event]
             self.job.update(values)
 
+    def _release_for_agent(self):
+        if self.model is not None and self.memory.agent and self.memory.agent.serial:
+            import torch
+            if self.job.get("running"):
+                self.update(stage="释放 V8 显存")
+            self.model = self.base = self.tok = None
+            gc.collect()
+            torch.cuda.empty_cache()
+
     def memory_request(self, payload):
         with self.guard:
             if not self.memory or self.job.get("running"):
                 raise ValueError("请先启用记忆并等待生成完成")
             if not isinstance(payload, dict):
                 raise ValueError("记忆请求格式无效")
+            if payload.get("action") in ("query", "extract", "propose", "organize"):
+                self._release_for_agent()
             result = self.memory.request(payload)
             if payload.get("action") in ("save", "revoke", "review", "batch"):
                 self.job = {}
@@ -152,13 +179,19 @@ class Engine:
         answers = {}
         try:
             if recall:
-                self.update(stage="核对本人记忆")
+                self._release_for_agent()
+                self.update(stage="本地大模型检索记忆" if self.memory.agent else "核对本人记忆")
                 revision = self.memory.version()
                 evidence = self.memory.recall(messages[-1]["content"], consent=consent)
+                if self.memory.agent:
+                    self.update(memory_trace=self.memory.trace.copy())
                 if not evidence.cards:
                     self.update(stage="缺少可核实的记忆", memory_count=0,
                                 answers={"v8": dict(text=evidence.guard(""), ended=True)})
                     return
+            if self.memory and self.memory.agent and self.memory.agent.serial and self.model is None:
+                self.update(stage="释放记忆模型显存")
+                self.memory.agent.unload()
             from peft import PeftModel
             import torch
             from mini_me.sft.adapter import quantized
@@ -174,7 +207,10 @@ class Engine:
             self.update(stage="加载分词器")
             self.tok = self.tok or tokenizer(base)
             if recall:
+                selected = len(evidence.cards)
                 evidence = evidence.limited(self.tok, changes=True)
+                if self.memory.agent and len(evidence.cards) != selected:
+                    raise ValueError("证据超出窗口，请缩小查询范围")
                 if not evidence.cards:
                     raise ValueError("没有适合当前窗口的记忆")
                 self.update(memory_count=len(evidence.cards))
@@ -215,15 +251,21 @@ class Engine:
                         torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)):
                     if chat:
                         previous = messages[-2]["content"] if len(messages) > 2 else ""
-                        answers[name] = chat_reply(self.model, self.tok, ids, budget, self.update,
-                                                   previous, sample=name in ("v6", "v7", "v8"),
-                                                   thinking=thinking, protection=protection)
+                        answers[name] = _chat_with_evidence(
+                            self.model, self.tok, ids, budget, self.update, previous,
+                            agent_recall=recall and bool(self.memory.agent),
+                            sample=name in ("v6", "v7", "v8"), thinking=thinking, protection=protection)
                     else:
                         answers[name] = decode(self.model, self.tok, [ids], 192)[0]
                 if recall:
                     if revision != self.memory.version():
                         raise ValueError("记忆已变化，请重新查询")
-                    answers[name]["text"] = evidence.guard(answers[name]["text"])
+                    if self.memory.agent:
+                        from mini_me.memory.agent import grounded_reply
+                        text, fallback = grounded_reply(evidence, answers[name]["text"])
+                        answers[name].update(text=text, evidence_fallback=fallback)
+                    else:
+                        answers[name]["text"] = evidence.guard(answers[name]["text"])
                 self.update(answers=dict(answers))
             self.update(stage="已完成")
         except Exception as exc:
@@ -261,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                                        destination=router.destination if router and router.external else "",
                                        app="mini-me", models=engine.available(), chat="/chat",
                                        chat_options=True, memory=engine.memory is not None,
+                                       agent=bool(engine.memory and engine.memory.agent),
                                        extract=bool(engine.memory and engine.memory.extract)))
         if self.path == "/api/examples":
             path = engine.root / "context-v6" / "examples.json"
@@ -307,7 +350,14 @@ def main():
     parser.add_argument("--rank-url", help="自选 HTTPS 聊天接口，默认使用本机服务")
     parser.add_argument("--rewrite-model", help="使用本机模型对难以识别的本人问题提取属性")
     parser.add_argument("--extract-model", help="使用本机 127.0.0.1:11434 的工具调用模型提取候选")
+    parser.add_argument("--agent-model", help="启用本机 Ollama 自主提取与检索")
+    parser.add_argument("--serial-models", action="store_true", help="记忆模型和 V8 分时使用显存")
+    parser.add_argument("--memory-encoder", type=Path, help="本机 BGE 检索模型目录")
     args = parser.parse_args()
+    if args.agent_model and (not args.memory_dir or args.rank_model or args.extract_model or args.rewrite_model):
+        parser.error("自主记忆模式需要独立记忆目录，不能与其他记忆模型混用")
+    if (args.serial_models or args.memory_encoder) and not args.agent_model:
+        parser.error("分时加载和语义编码需要指定 --agent-model")
     if args.rank_url and not args.rank_model:
         parser.error("需要 --rank-model")
     if (args.graph or args.extract_model or args.rewrite_model or args.rank_model) and not args.memory_dir:
@@ -340,7 +390,10 @@ def main():
             from mini_me.memory.workspace import Workspace
             from mini_me.memory.router import chat_router
             router = chat_router(args.rank_model, args.rank_url) if args.rank_model else None
+            from mini_me.memory.search import Encoder
             memory = Workspace(args.memory_dir.resolve(), graph=args.graph, router=router,
+                               agent_model=args.agent_model, serial=args.serial_models,
+                               encoder=Encoder(args.memory_encoder) if args.memory_encoder else None,
                                extract_model=args.extract_model, rewrite_model=args.rewrite_model)
         try:
             server.engine = Engine(args.root.resolve(), memory)

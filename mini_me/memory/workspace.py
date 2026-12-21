@@ -23,11 +23,23 @@ def field(payload, name, limit):
 class Workspace:
     """Keep SQLite and the private graph on a single worker across HTTP requests."""
 
-    def __init__(self, folder, *, graph=False, extract_model=None, rewrite_model=None, router=None):
+    def __init__(self, folder, *, graph=False, extract_model=None, rewrite_model=None, router=None,
+                 agent_model=None, encoder=None, serial=False):
+        self.agent = None
+        self.trace = []
+        self.encoder = encoder
+        if agent_model:
+            if extract_model or rewrite_model or router:
+                raise ValueError("自主记忆模式不能混用其他模型路由")
+            from .agent import LocalModel
+            self.agent = LocalModel(agent_model, serial=serial)
         self.router = router
         self.rewrite = local_rewriter(rewrite_model) if rewrite_model else None
         self.extract = None
         self.http = None
+        if self.agent:
+            from .agent_extract import audited_claims
+            self.extract = lambda text: audited_claims(text, self.agent)
         if extract_model:
             import httpx
             from langchain_openai import ChatOpenAI
@@ -57,7 +69,7 @@ class Workspace:
             from graphiti_core.edges import EntityEdge
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.store = Store(folder / "personal.sqlite")
-        self.manager = MemoryManager(Search(self.store))
+        self.manager = MemoryManager(Search(self.store, self.encoder))
 
     def _discard(self):
         backend, self.backend = self.backend, None
@@ -111,9 +123,11 @@ class Workspace:
             view["day"] = day
         question = question.strip()
         revision = (self.store.version(), view["day"])
-        cards, _ = self.store.visible(**view)
+        cards, conflicts = self.store.visible(**view)
+        self.trace = []
         raw = question
-        question = plan(question, cards, self.rewrite)
+        if not self.agent:
+            question = plan(question, cards, self.rewrite)
         if not question or self.store.version() != revision[0]:
             return Evidence()
         if self.use_graph and self.snapshot != revision:
@@ -129,6 +143,9 @@ class Workspace:
                 self._discard()
                 logging.getLogger(__name__).warning("graph projection unavailable: %s",
                                                     type(exc).__name__)
+        if self.agent:
+            from .agent import retrieve
+            return retrieve(self.manager, view, question, cards, conflicts, self.agent, self.trace)
         answer = events(raw, question, cards)
         if self.store.version() != revision[0]:
             return Evidence()
@@ -144,7 +161,16 @@ class Workspace:
                 self._discard()
         return answer if self.store.version() == revision[0] else Evidence()
 
+    def _statement(self, text):
+        if self.agent and isinstance(text, str):
+            text = text.replace("\r\n", "\n")
+            field(dict(text=text.replace("\n", " ")), "text", 1500)
+            return text.strip()
+        return field(dict(text=text), "text", 1500)
+
     def _extract_claims(self, text):
+        if self.agent:
+            return self.extract(text)
         from langsmith import tracing_context
         with tracing_context(enabled=False):
             claims = list(self.extract(text))
@@ -186,7 +212,7 @@ class Workspace:
             texts = payload.get("texts")
             if not isinstance(texts, list) or not 1 <= len(texts) <= 20:
                 raise ValueError("请选择 1 到 20 条本人发言")
-            checked = [field(dict(text=t), "text", 1500) for t in texts]
+            checked = [self._statement(t) for t in texts]
             self.job = self.organizer.submit(self._organize, checked, view["day"])
             return dict(busy=True)
         if action == "conflicts":
@@ -195,7 +221,7 @@ class Workspace:
             return dict(cards=[self._card(c) for c in self.store.timeline(
                 **view, key=field(payload, "key", 40))])
         if action in ("extract", "propose") and self.extract:
-            text = field(payload, "text", 1500)
+            text = self._statement(payload.get("text"))
             try:
                 candidates = self.manager.propose(
                     text, source=uuid4().hex, scope=scope, speaker="本人",
@@ -260,6 +286,7 @@ class Workspace:
         else:
             cards, _ = self.store.visible(**view)
         return dict(cards=[self._card(c) for c in cards],
+                    trace=list(self.trace) if action == "query" else [],
                     graph=self.use_graph, projected=self.backend is not None and not self.manager.graph_failed)
 
     @staticmethod

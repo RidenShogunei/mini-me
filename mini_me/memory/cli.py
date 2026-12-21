@@ -17,6 +17,7 @@ def _parser():
     parser = _Parser(prog="mini_me.memory.cli")
     parser.add_argument("--memory-dir", type=Path, required=True)
     parser.add_argument("--graph", action="store_true")
+    parser.add_argument("--agent-model", help="本机 Ollama 自主提取及检索")
     sub = parser.add_subparsers(dest="action", required=True)
     query = sub.add_parser("query")
     query.add_argument("question")
@@ -28,7 +29,7 @@ def _parser():
     sub.add_parser("pending")
     propose = sub.add_parser("propose")
     propose.add_argument("--from-file", type=Path, required=True)
-    propose.add_argument("--extract-model", required=True)
+    propose.add_argument("--extract-model")
     propose.add_argument("--confirm", action="store_true", required=True)
     review = sub.add_parser("review")
     review.add_argument("--confirm", action="store_true", required=True)
@@ -50,11 +51,11 @@ def _outside(folder):
     return folder
 
 
-def _statement(path):
+def _statement(path, multiline=False):
     if not path.is_file() or path.stat().st_size > 8000:
         raise ValueError("bad")
     text = path.read_text(encoding="utf-8").strip()
-    if not text or len(text.splitlines()) != 1:
+    if not text or (not multiline and len(text.splitlines()) != 1):
         raise ValueError("bad")
     return text
 
@@ -84,12 +85,15 @@ def main(argv=None, workspace=None):
     try:
         args = _parser().parse_args(argv)
         folder = _outside(args.memory_dir)
-        text = _statement(args.from_file) if args.action == "propose" else None
+        text = _statement(args.from_file, bool(args.agent_model)) if args.action == "propose" else None
         model = args.extract_model if args.action == "propose" else None
+        if args.action == "propose" and bool(model) == bool(args.agent_model):
+            raise ValueError("choose one extraction model")
         if workspace is None:
             from .workspace import Workspace
             workspace = Workspace
-        tool = workspace(folder, graph=bool(args.graph), extract_model=model)
+        options = dict(agent_model=args.agent_model) if args.agent_model else {}
+        tool = workspace(folder, graph=bool(args.graph), extract_model=model, **options)
         result = tool.request(_payload(args, text))
         json.dump(result, sys.stdout, ensure_ascii=False)
         sys.stdout.write("\n")
