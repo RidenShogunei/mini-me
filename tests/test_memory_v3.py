@@ -1,10 +1,11 @@
+import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 
 from mini_me.memory.manager import Claim, MemoryManager
 from mini_me.memory.search import Search
-from mini_me.memory.store import Store
+from mini_me.memory.store import Card, Store
 
 
 class MemoryV3Tests(unittest.TestCase):
@@ -88,3 +89,15 @@ class MemoryV3Tests(unittest.TestCase):
             self.manager.review(stale.id, approve=True, replaces=old.id)
         self.manager.revoke("2")
         self.assertFalse(self.manager.pending("home"))
+
+    def test_conflict_is_local_to_event(self):
+        self.store.put([Card("a", "1", "home", "露营/装备", "雨衣", event_id="e1"),
+                        Card("b", "2", "home", "露营/装备", "水壶", event_id="e1"),
+                        Card("c", "3", "home", "露营/装备", "天幕", event_id="e2"),
+                        Card("d", "4", "home", "露营/地点", "青石湖", event_id="e2")])
+        self.assertEqual(self.store.visible("home", "本人", 10)[1], {"露营/装备"})
+        candidate, _ = self.propose("带帐篷", "露营/装备", "帐篷", event_id="e2")[0]
+        self.manager.review(candidate.id, approve=True, replaces="c")
+        if importlib.util.find_spec("jieba"):
+            result = self.manager.search.lookup("在青石湖带什么装备", scope="home", subject="本人", day=10)
+            self.assertEqual([c.value for c in result.cards], ["帐篷"])

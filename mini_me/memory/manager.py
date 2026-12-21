@@ -61,9 +61,9 @@ class MemoryManager:
         if self.store.withdrawn(card.source):
             raise PermissionError("withdrawn source")
         revision = self.store.version()
-        visible, conflicts = self.store.visible(card.scope, card.subject, card.since)
+        visible, conflicts = self.store.visible_slots(card.scope, card.subject, card.since)
         prior = next((c for c in visible if c.slot == card.slot), None)
-        if card.key in conflicts or replaces != (prior.id if prior else ""):
+        if card.slot in conflicts or replaces != (prior.id if prior else ""):
             raise ValueError("check current attribute before approval")
         active = replace(card, status="active", replaces=replaces)
         self.store.put([active], expected_version=revision, approve_pending=True)

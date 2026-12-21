@@ -113,7 +113,7 @@ class Search:
         self.index = sqlite3.connect(":memory:")
         self.index.execute("CREATE VIRTUAL TABLE docs USING fts5(words)")
         self.matrix = None
-        cards, self.conflicts = self.store.visible(scope, subject, day)
+        cards, self.conflicts = self.store.visible_slots(scope, subject, day)
         self.cards = {i: c for i, c in enumerate(cards, 1)}
         with self.index:
             self.index.execute("DELETE FROM docs")
@@ -137,10 +137,6 @@ class Search:
             return Evidence()
         self.prepare(scope, subject, day)
         words = terms(question)
-        if any(k in question or set(terms(k)).intersection(words) for k in self.conflicts):
-            return Evidence(conflict=True)
-        if not self.cards:
-            return Evidence()
         exact = [i for i, c in self.cards.items() if c.key in question]
         lexical = [r[0] for r in self.index.execute(
             "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY rank,rowid LIMIT 20",
@@ -156,7 +152,15 @@ class Search:
         attrs = {c.key.partition("/")[2] for c in self.cards.values()
                  if "/" in c.key and c.key.partition("/")[2] in question}
         explicit_topic = any("/" in self.cards[i].key for i in exact)
-        if topics and not explicit_topic and (attrs or _AT.match(question)):
+        constrained = topics and not explicit_topic and (attrs or _AT.match(question))
+        for event, entity, key in self.conflicts:
+            if constrained and (event, entity, key.partition("/")[0]) not in topics:
+                continue
+            if key in question or set(terms(key)).intersection(words):
+                return Evidence(conflict=True)
+        if not self.cards:
+            return Evidence()
+        if constrained:
             if len(topics) != 1:
                 return Evidence(conflict=True)
             exact = [i for i, c in self.cards.items()

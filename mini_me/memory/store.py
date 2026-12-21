@@ -160,6 +160,10 @@ class Store:
             return self.db.execute("UPDATE cards SET revoked=1 WHERE source=?", (source,)).rowcount
 
     def visible(self, scope, subject, day):
+        cards, conflicts = self.visible_slots(scope, subject, day)
+        return cards, {slot[2] for slot in conflicts}
+
+    def visible_slots(self, scope, subject, day):
         # A retracted/expired successor never resurrects an old decision.
         rows = self.db.execute("""WITH known AS (
             SELECT * FROM cards WHERE scope=? AND subject=? AND allowed=1
@@ -176,7 +180,7 @@ class Store:
             if prior and (prior.value, prior.reason) != (card.value, card.reason):
                 conflicts.add(card.slot)
             unique[card.slot] = card
-        return [c for k, c in unique.items() if k not in conflicts], {k[2] for k in conflicts}
+        return [c for k, c in unique.items() if k not in conflicts], conflicts
 
     def close(self):
         self.db.close()
