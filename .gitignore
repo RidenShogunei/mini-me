@@ -16,6 +16,7 @@ Mini-Me-Review-*/
 *微信聊天记录*
 conversations*.json
 chat.html
+!/mini_me/demo/chat.html
 *.jsonl
 *.ndjson
 *.csv
