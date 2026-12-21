@@ -137,7 +137,9 @@ class Search:
             return Evidence()
         self.prepare(scope, subject, day)
         words = terms(question)
-        exact = [i for i, c in self.cards.items() if c.key in question]
+        exact = [i for i, c in self.cards.items() if c.key == question]
+        if not exact:
+            exact = [i for i, c in self.cards.items() if c.key in question]
         lexical = [r[0] for r in self.index.execute(
             "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY rank,rowid LIMIT 20",
             (" OR ".join('"' + w + '"' for w in words),))] if words else []

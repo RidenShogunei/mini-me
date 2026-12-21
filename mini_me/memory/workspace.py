@@ -6,7 +6,8 @@ from datetime import date
 from uuid import uuid4
 
 from .manager import Claim, MemoryManager
-from .search import Search, personal_question
+from .search import Search
+from .query import plan, local_rewriter
 from .store import Evidence, Store
 
 
@@ -21,7 +22,8 @@ def field(payload, name, limit):
 class Workspace:
     """Keep SQLite and the private graph on a single worker across HTTP requests."""
 
-    def __init__(self, folder, *, graph=False, extract_model=None):
+    def __init__(self, folder, *, graph=False, extract_model=None, rewrite_model=None):
+        self.rewrite = local_rewriter(rewrite_model) if rewrite_model else None
         self.extract = None
         self.http = None
         if extract_model:
@@ -91,10 +93,11 @@ class Workspace:
                 raise ValueError("查询日期无效")
             view["day"] = day
         question = question.strip()
-        cards, _ = self.store.visible(**view)
-        if not personal_question(question, cards):
-            return Evidence()
         revision = (self.store.version(), view["day"])
+        cards, _ = self.store.visible(**view)
+        question = plan(question, cards, self.rewrite)
+        if not question or self.store.version() != revision[0]:
+            return Evidence()
         if self.use_graph and self.snapshot != revision:
             from .graphiti_index import GraphitiIndex
             from .local_graph import LocalGraph
