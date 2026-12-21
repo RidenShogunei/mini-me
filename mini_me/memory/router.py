@@ -33,6 +33,7 @@ class Router:
         except Exception:
             return evidence
 
+
 def chat_router(model, url=None):
     """A fixed startup endpoint. No redirects, environment proxy or history forwarding."""
     import http.client

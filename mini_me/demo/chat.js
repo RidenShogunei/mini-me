@@ -9,6 +9,7 @@ const memoryUse = byId("memory-use");
 const chats = Object.fromEntries([...model.options].map(({value}) => [value, []]));
 let busy = false;
 let memoryEnabled = false;
+let routeId = "";
 let memoryReplaceId = "";
 let editingCard = null;
 let memoryBusy = false;
@@ -377,6 +378,7 @@ byId("compose").onsubmit = async (event) => {
   if (useMemory) {
     options.memory = true;
     if (byId("share-once").checked && !byId("share-option").hidden) {
+      options.route_id = routeId;
       options.share_memory = confirm("确认仅本轮发送当前问题和可分享的属性、内容及编号至 " +
         byId("rank-host").textContent + "？取消将仅在本机作答。");
     }
@@ -447,6 +449,7 @@ message.onkeydown = (event) => {
     const models = status.models;
     byId("extract-panel").hidden = !status.extract;
     memoryEnabled = status.memory === true;
+    routeId = status.route_id || "";
     byId("share-option").hidden = !status.destination;
     byId("rank-host").textContent = status.destination || "";
     byId("organize").hidden = !status.extract;

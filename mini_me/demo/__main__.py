@@ -85,6 +85,8 @@ def prompt_ids(tok, messages, *, v8, thinking, protection):
 class Engine:
     def __init__(self, root, memory=None):
         self.memory = memory
+        # A stale tab must not authorize a different endpoint after restart.
+        self.route_id = secrets.token_hex(16)
         self.root = root
         self.v8_base = root.parent / "base-check" / "models" / "Qwen3.5-4B"
         self.base = None
@@ -109,6 +111,9 @@ class Engine:
         consent = payload.get("share_memory", False)
         if type(consent) is not bool or consent and not recall:
             raise ValueError("外发同意仅适用于本轮记忆查询")
+        if consent and (payload.get("route_id") != self.route_id
+                        or not self.memory or not self.memory.router or not self.memory.router.external):
+            raise ValueError("排序服务已变化，请刷新页面并重新确认")
         if type(recall) is not bool or (recall and (
                 not self.memory or not chat or models != ["v8"] or len(messages) != 1)):
             raise ValueError("记忆查询只支持已启用记忆的 V8 单条提问")
@@ -252,7 +257,8 @@ class Handler(BaseHTTPRequestHandler):
         engine = self.server.engine
         if self.path == "/api/status":
             router = engine.memory.router if engine.memory else None
-            return self.send(200, dict(destination=router.destination if router and router.external else "",
+            return self.send(200, dict(route_id=engine.route_id,
+                                       destination=router.destination if router and router.external else "",
                                        app="mini-me", models=engine.available(), chat="/chat",
                                        chat_options=True, memory=engine.memory is not None,
                                        extract=bool(engine.memory and engine.memory.extract)))

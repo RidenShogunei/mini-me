@@ -106,3 +106,25 @@ class MemoryRouterTests(unittest.TestCase):
                 self.assertFalse(w.recall(question, consent=True).cards)
             finally:
                 w.close()
+
+    def test_stale_tab_cannot_authorize_new_destination(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from mini_me.demo.__main__ import Engine
+        from mini_me.memory.router import chat_router
+        def engine(host):
+            router = chat_router("test", "https://" + host + "/chat")
+            item = Engine(Path("."), SimpleNamespace(router=router))
+            item.available = lambda: ["v8"]
+            return item
+        a, b = engine("a.example.org"), engine("b.example.org")
+        body = dict(models=["v8"], messages=[dict(role="user", content="城市")],
+                    memory=True, share_memory=True)
+        with patch("mini_me.demo.__main__.threading.Thread") as thread:
+            for token in (None, a.route_id):
+                with self.assertRaises(ValueError):
+                    b.start(body | dict(route_id=token))
+            thread.assert_not_called()
+            b.start(body | dict(route_id=b.route_id))
+            thread.return_value.start.assert_called_once()
