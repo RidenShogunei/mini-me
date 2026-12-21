@@ -81,8 +81,15 @@ class Workspace:
     def _view():
         return dict(scope="personal", subject="本人", day=date.today().toordinal())
 
-    def _recall(self, question):
+    def version(self):
+        return self.pool.submit(self.store.version).result()
+
+    def _recall(self, question, day=None):
         view = self._view()
+        if day is not None:
+            if type(day) is not int or not 1 <= day <= view["day"]:
+                raise ValueError("查询日期无效")
+            view["day"] = day
         question = question.strip()
         cards, _ = self.store.visible(**view)
         if not personal_question(question, cards):
@@ -106,7 +113,17 @@ class Workspace:
     def _request(self, payload):
         view = self._view()
         action = payload.get("action")
-        if action == "extract" and self.extract:
+        scope = view["scope"]
+        if action == "pending":
+            return dict(claims=[dict(id=c.id, source=c.source, key=c.key, value=c.value,
+                                     quote=q, event_id=c.event_id, privacy=c.privacy)
+                                for c, q in self.manager.pending(scope)])
+        if action == "conflicts":
+            return dict(conflicts=sorted(self.store.visible(**view)[1]))
+        if action == "timeline":
+            return dict(cards=[self._card(c) for c in self.store.timeline(
+                **view, key=field(payload, "key", 40))])
+        if action in ("extract", "propose") and self.extract:
             text = field(payload, "text", 1500)
             try:
                 from langsmith import tracing_context
@@ -116,7 +133,10 @@ class Workspace:
                         day=view["day"], authorized=True, extract=self.extract)
             except Exception:
                 raise ValueError("提取失败，请检查本地模型是否支持工具调用和原文引用") from None
-            # Only an explicit form submission can create an active card.
+            if action == "propose":
+                return dict(claims=[dict(id=c.id, key=c.key, value=c.value, quote=q)
+                                    for c, q in candidates])
+            # Preview only. A persistent proposal is a distinct owner action.
             for card, _ in candidates:
                 self.manager.review(card.id, approve=False)
             return dict(claims=[dict(key=c.key, value=c.value, quote=q)
@@ -142,19 +162,36 @@ class Workspace:
                 self.manager.review(card.id, approve=False)
                 raise ValueError("属性已存在或已更新，请刷新并选择对应记录修改") from None
             self._discard()
-        elif action == "revoke":
+        elif action == "review":
             card_id = field(payload, "id", 64)
-            cards, _ = self.store.visible(**view)
-            target = next((c for c in cards if c.id == card_id), None)
-            if not target:
+            if not any(c.id == card_id for c, _ in self.manager.pending(scope)):
+                raise ValueError("候选已失效")
+            self.manager.review(card_id, approve=payload.get("approve"),
+                                replaces=payload.get("replaces", ""))
+            self._discard()
+        elif action == "revoke":
+            by_source = "source" in payload
+            card_id = field(payload, "source" if by_source else "id", 128)
+            if by_source:
+                source = card_id if self.store.owns_source(card_id, scope, view["subject"]) else None
+            else:
+                cards, _ = self.store.visible(**view)
+                source = next((c.source for c in cards if c.id == card_id), None)
+            if not source:
                 raise ValueError("记录已失效，请刷新")
-            self.manager.revoke(target.source)
+            self.manager.revoke(source)
             self._discard()
         elif action not in ("list", "query"):
             raise ValueError("未知记忆操作")
         if action == "query":
-            cards = self._recall(field(payload, "question", 1000)).cards
+            cards = self._recall(field(payload, "question", 1000), payload.get("day")).cards
         else:
             cards, _ = self.store.visible(**view)
-        return dict(cards=[dict(id=c.id, key=c.key, value=c.value) for c in cards],
+        return dict(cards=[self._card(c) for c in cards],
                     graph=self.use_graph, projected=self.backend is not None and not self.manager.graph_failed)
+
+    @staticmethod
+    def _card(c):
+        return dict(id=c.id, key=c.key, value=c.value, source=c.source, recorded=c.recorded,
+                    event_id=c.event_id, entity_id=c.entity_id, occurred_at=c.occurred_at,
+                    privacy=c.privacy)

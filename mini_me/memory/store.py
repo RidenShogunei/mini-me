@@ -152,6 +152,13 @@ class Store:
             UNION ALL SELECT 1 FROM cards WHERE source=? AND revoked=1 LIMIT 1""",
                                (source, source)).fetchone() is not None
 
+    def owns_source(self, source, scope, subject):
+        row = self.db.execute("""SELECT 1 FROM cards WHERE source=? AND scope=? AND subject=?
+                               AND revoked=0 AND allowed=1
+                               UNION ALL SELECT 1 FROM proposals WHERE source=? AND scope=? LIMIT 1""",
+                              (source, scope, subject, source, scope)).fetchone()
+        return row is not None
+
     def revoke(self, source):
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO withdrawn VALUES(?)", (source,))
@@ -181,6 +188,20 @@ class Store:
                 conflicts.add(card.slot)
             unique[card.slot] = card
         return [c for k, c in unique.items() if k not in conflicts], conflicts
+
+    def timeline(self, scope, subject, key, day):
+        """Owner history. Only return records that were visible on their effective day."""
+        revision = self.version()
+        days = self.db.execute("""SELECT DISTINCT max(recorded,since) AS d FROM cards
+            WHERE scope=? AND subject=? AND key=? AND max(recorded,since)<=?
+            AND allowed=1 AND revoked=0 AND status='active' ORDER BY d""",
+                               (scope, subject, key, day))
+        history = {}
+        for row in days:
+            for card in self.visible(scope, subject, row[0])[0]:
+                if card.key == key:
+                    history[card.id] = card
+        return list(history.values()) if revision == self.version() else []
 
     def close(self):
         self.db.close()
