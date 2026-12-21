@@ -97,6 +97,7 @@ def _chat_with_evidence(*args, agent_recall, **kwargs):
 class Engine:
     def __init__(self, root, memory=None):
         self.memory = memory
+        self.hindsight = bool(getattr(memory, "hindsight", False))
         # A stale tab must not authorize a different endpoint after restart.
         self.route_id = secrets.token_hex(16)
         self.root = root
@@ -123,7 +124,10 @@ class Engine:
         consent = payload.get("share_memory", False)
         if type(consent) is not bool or consent and not recall:
             raise ValueError("外发同意仅适用于本轮记忆查询")
-        if consent and (payload.get("route_id") != self.route_id
+        if self.hindsight and recall:
+            if not consent or payload.get("route_id") != self.route_id:
+                raise ValueError("请刷新并确认本轮模型和记忆库")
+        elif consent and (payload.get("route_id") != self.route_id
                         or not self.memory or not self.memory.router or not self.memory.router.external):
             raise ValueError("排序服务已变化，请刷新页面并重新确认")
         if type(recall) is not bool or (recall and (
@@ -167,10 +171,12 @@ class Engine:
                 raise ValueError("请先启用记忆并等待生成完成")
             if not isinstance(payload, dict):
                 raise ValueError("记忆请求格式无效")
+            if self.hindsight and payload.get("route_id") != self.route_id:
+                raise ValueError("记忆库配置已变化，请刷新页面")
             if payload.get("action") in ("query", "extract", "propose", "organize"):
                 self._release_for_agent()
             result = self.memory.request(payload)
-            if payload.get("action") in ("save", "revoke", "review", "batch"):
+            if payload.get("action") in ("save", "revoke", "review", "batch", "approve", "forget"):
                 self.job = {}
             return result
 
@@ -180,10 +186,11 @@ class Engine:
         try:
             if recall:
                 self._release_for_agent()
-                self.update(stage="本地大模型检索记忆" if self.memory.agent else "核对本人记忆")
+                self.update(stage="Hindsight 检索并选择证据" if self.hindsight else
+                            "本地大模型检索记忆" if self.memory.agent else "核对本人记忆")
                 revision = self.memory.version()
                 evidence = self.memory.recall(messages[-1]["content"], consent=consent)
-                if self.memory.agent:
+                if self.memory.agent or self.hindsight:
                     self.update(memory_trace=self.memory.trace.copy())
                 if not evidence.cards:
                     self.update(stage="缺少可核实的记忆", memory_count=0,
@@ -209,7 +216,7 @@ class Engine:
             if recall:
                 selected = len(evidence.cards)
                 evidence = evidence.limited(self.tok, changes=True)
-                if self.memory.agent and len(evidence.cards) != selected:
+                if (self.memory.agent or self.hindsight) and len(evidence.cards) != selected:
                     raise ValueError("证据超出窗口，请缩小查询范围")
                 if not evidence.cards:
                     raise ValueError("没有适合当前窗口的记忆")
@@ -253,14 +260,20 @@ class Engine:
                         previous = messages[-2]["content"] if len(messages) > 2 else ""
                         answers[name] = _chat_with_evidence(
                             self.model, self.tok, ids, budget, self.update, previous,
-                            agent_recall=recall and bool(self.memory.agent),
+                            agent_recall=recall and (self.hindsight or bool(self.memory.agent)),
                             sample=name in ("v6", "v7", "v8"), thinking=thinking, protection=protection)
                     else:
                         answers[name] = decode(self.model, self.tok, [ids], 192)[0]
                 if recall:
                     if revision != self.memory.version():
                         raise ValueError("记忆已变化，请重新查询")
-                    if self.memory.agent:
+                    if self.hindsight:
+                        self.update(stage="语义核验 V8 原答")
+                        verdict = self.memory.check(messages[-1]["content"], evidence, answers[name]["text"])
+                        answers[name].update(text=verdict["text"], verdict=verdict["status"],
+                                             evidence_fallback=verdict["status"] != "supported",
+                                             review_reason=verdict["reason"])
+                    elif self.memory.agent:
                         from mini_me.memory.agent import grounded_reply
                         text, fallback = grounded_reply(evidence, answers[name]["text"])
                         answers[name].update(text=text, evidence_fallback=fallback)
@@ -303,6 +316,7 @@ class Handler(BaseHTTPRequestHandler):
                                        destination=router.destination if router and router.external else "",
                                        app="mini-me", models=engine.available(), chat="/chat",
                                        chat_options=True, memory=engine.memory is not None,
+                                       hindsight=engine.memory.info() if engine.hindsight else None,
                                        agent=bool(engine.memory and engine.memory.agent),
                                        extract=bool(engine.memory and engine.memory.extract)))
         if self.path == "/api/examples":
@@ -327,7 +341,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, {})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 131072:
+            limit = 1000000 if self.path == "/api/memory" and self.server.engine.hindsight else 131072
+            if not 0 < length <= limit:
                 return self.send(413, {})
             payload = json.loads(self.rfile.read(length))
             if self.path == "/api/memory":
@@ -351,9 +366,13 @@ def main():
     parser.add_argument("--rewrite-model", help="使用本机模型对难以识别的本人问题提取属性")
     parser.add_argument("--extract-model", help="使用本机 127.0.0.1:11434 的工具调用模型提取候选")
     parser.add_argument("--agent-model", help="启用本机 Ollama 自主提取与检索")
+    parser.add_argument("--hindsight", metavar="BANK", help="V4.0 本机 Hindsight 独立记忆库")
     parser.add_argument("--serial-models", action="store_true", help="记忆模型和 V8 分时使用显存")
     parser.add_argument("--memory-encoder", type=Path, help="本机 BGE 检索模型目录")
     args = parser.parse_args()
+    if args.hindsight and (not args.memory_dir or args.agent_model or args.graph or
+                           args.rank_model or args.extract_model or args.rewrite_model):
+        parser.error("Hindsight 要求单独的审核目录，不可混用其他记忆引擎")
     if args.agent_model and (not args.memory_dir or args.rank_model or args.extract_model or args.rewrite_model):
         parser.error("自主记忆模式需要独立记忆目录，不能与其他记忆模型混用")
     if (args.serial_models or args.memory_encoder) and not args.agent_model:
@@ -386,7 +405,10 @@ def main():
     server.host = f"127.0.0.1:{server.server_port}"
     with server:
         memory = None
-        if args.memory_dir:
+        if args.hindsight:
+            from mini_me.memory.hindsight import HindsightWorkspace
+            memory = HindsightWorkspace(args.memory_dir.resolve(), args.hindsight)
+        elif args.memory_dir:
             from mini_me.memory.workspace import Workspace
             from mini_me.memory.router import chat_router
             router = chat_router(args.rank_model, args.rank_url) if args.rank_model else None

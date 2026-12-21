@@ -10,6 +10,7 @@ const chats = Object.fromEntries([...model.options].map(({value}) => [value, []]
 let busy = false;
 let memoryEnabled = false;
 let agentEnabled = false;
+let hs = null;
 const toolLabels = {
   resolve: "目录复查", search: "搜索", related: "关联", timeline: "时间线", finish: "选取", abstain: "缺证", conflict: "冲突",
   first: "最早", last: "最近", compare: "对比", unclear: "待确认", unrelated: "无关", focus: "核对",
@@ -24,11 +25,97 @@ let pendingClaims = [];
 const memoryFields = ["memory-privacy", "share-once", "memory-event", "memory-date", "extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use", "organize", "pending-refresh", "pending-approve", "pending-reject"];
 
 function setMemoryBusy(disabled) {
+  for (const item of byId("hs").querySelectorAll("button,input,select,textarea")) item.disabled = disabled;
   memoryBusy = disabled;
   for (const id of memoryFields) byId(id).disabled = disabled;
   for (const button of byId("memory-list").querySelectorAll("button")) button.disabled = disabled;
   for (const box of byId("pending-list").querySelectorAll("input")) box.disabled = disabled;
 }
+
+function hsAction(action, data = {}) {
+  return request("/api/memory", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({...data, action, route_id: routeId}),
+  });
+}
+
+function showFacts(facts) {
+  const list = byId("hs-facts");
+  list.replaceChildren();
+  for (const fact of facts) {
+    const item = document.createElement("li");
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = fact.approved;
+    input.value = fact.id;
+    input.dataset.digest = fact.digest;
+    label.append(input, document.createTextNode(" " + fact.text));
+    item.append(label);
+    list.append(item);
+  }
+}
+
+async function hsRun(action) {
+  if (busy || memoryBusy) return;
+  const note = byId("hs-note");
+  const sources = byId("hs-sources");
+  const source = sources.value;
+  const text = byId("hs-text").value.trim();
+  const question = byId("hs-question").value.trim();
+  if (action === "retain" && (!text || !confirm("将这份 " + text.length + " 字符的原文提交给 " +
+      hs.retain + " 提取，并保存在本机 Hindsight。确认继续？"))) return;
+  if (action === "query" && (!question || !confirm("将问题和已批准候选发送给 " +
+      hs.judge + " 的 " + hs.model + " 选取证据？"))) return;
+  if (action === "forget" && (!source || !confirm("确认删除该来源全文和相关事实？此操作无法撤销。"))) return;
+  if (action === "approve" && !source) return;
+  memoryBusy = true;
+  setMemoryBusy(true);
+  byId("hs-results").replaceChildren();
+  note.textContent = action === "retain" ? "Hindsight 正在提取长文本，完成前请勿重复提交…" : "正在处理…";
+  try {
+    if (action === "query") {
+      const result = await hsAction("query", {question, consent: true});
+      note.textContent = result.cards.length ? toolPath(result.trace) : "没有足够的已审核证据";
+      for (const card of result.cards) {
+        const li = document.createElement("li");
+        li.textContent = card.text + " · " + card.source.slice(0, 8);
+        byId("hs-results").append(li);
+      }
+      return;
+    }
+    let result;
+    if (action === "retain") {
+      result = await hsAction("retain", {text, consent: true});
+      byId("hs-text").value = "";
+    } else if (action === "approve") {
+      const approved = Object.fromEntries([...byId("hs-facts").querySelectorAll("input:checked")]
+        .map(box => [box.value, box.dataset.digest]));
+      result = await hsAction("approve", {source, approved});
+    } else if (action === "forget") {
+      await hsAction("forget", {source});
+    }
+    showFacts([]);
+    const docs = (await hsAction("sources")).sources;
+    sources.replaceChildren(...docs.map(d => new Option(d.id.slice(0, 8) + " · " + d.count + " 条", d.id)));
+    const selected = result?.source || source;
+    if (docs.some(d => d.id === selected)) sources.value = selected;
+    if (!result && sources.value) result = await hsAction("inspect", {source: sources.value});
+    showFacts(result?.facts || []);
+    note.textContent = result ? "共 " + result.facts.length + " 条。修改勾选后请保存审批结果。" : "尚无来源";
+  } catch (error) {
+    if (action !== "query") { showFacts([]); sources.replaceChildren(); }
+    note.textContent = error.message + "。请先刷新来源。";
+  } finally {
+    memoryBusy = false;
+    setMemoryBusy(false);
+  }
+}
+
+for (const action of ["retain", "approve", "forget", "query", "refresh"]) {
+  byId("hs-" + action).onclick = () => hsRun(action);
+}
+byId("hs-sources").onchange = () => hsRun("inspect");
 
 async function request(url, options) {
   const response = await fetch(url, options);
@@ -392,6 +479,12 @@ byId("compose").onsubmit = async (event) => {
   const options = {thinking: key === "v8" && thinking.checked, protection: protection.checked};
   if (useMemory) {
     options.memory = true;
+    if (hs) {
+      if (!confirm("本轮向 " + hs.judge + " 的 " + hs.model +
+          " 发送提问、已批准的候选和 V8 原答，用于选择证据及语义核验。是否继续？")) return;
+      options.route_id = routeId;
+      options.share_memory = true;
+    }
     if (byId("share-once").checked && !byId("share-option").hidden) {
       options.route_id = routeId;
       options.share_memory = confirm("确认仅本轮发送当前问题和可分享的属性、内容及编号至 " +
@@ -421,6 +514,8 @@ byId("compose").onsubmit = async (event) => {
           useMemory ? "记忆 " + job.memory_count + " 条" : "",
           toolPath(job.memory_trace),
           answer.generation_failed ? "生成未完成" : "",
+          answer.verdict === "supported" ? "语义通过，保留原话" : "",
+          answer.evidence_fallback && answer.review_reason ? answer.review_reason : "",
           answer.evidence_fallback ? "按原记录展示" : "",
           job.thinking ? "Thinking" : "直接回答",
           job.protection ? "复读保护开" : "复读保护关",
@@ -472,17 +567,26 @@ message.onkeydown = (event) => {
       byId("extract").textContent = "提取并加入待审";
     }
     memoryEnabled = status.memory === true;
+    hs = status.hindsight || null;
+    if (hs) {
+      byId("hs").hidden = false;
+      byId("hs-model").textContent = "记忆库 " + hs.bank + " · 提取 " + hs.retain +
+        " · 检索和核验 " + hs.model + " @ " + hs.judge;
+      byId("hs-control").href = "http://127.0.0.1:" + Number(hs.ui) + "/";
+    }
     routeId = status.route_id || "";
     byId("share-option").hidden = !status.destination;
     byId("rank-host").textContent = status.destination || "";
     byId("organize").hidden = !status.extract;
-    byId("memory").hidden = !memoryEnabled;
+    byId("memory").hidden = !memoryEnabled || !!hs;
     for (const option of model.options) option.disabled = !models.includes(option.value);
     model.value = ["v8", "v6", "base", "v7", "v5"].find((key) => models.includes(key)) || "";
     syncV8Options();
     byId("send").disabled = !model.value;
     progress.textContent = model.value ? "本机已连接" : "本地模型尚未就绪";
-    if (memoryEnabled) {
+    if (hs) {
+      await hsRun("refresh");
+    } else if (memoryEnabled) {
       try {
         await refreshMemory();
         await refreshPending();

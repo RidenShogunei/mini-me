@@ -41,6 +41,30 @@
             查本人记忆
           </label>
         </div>
+        <details id="hs" hidden>
+          <summary>V4.0 · Hindsight 个人记忆</summary>
+          <p id="hs-model"></p>
+          <p>仅导入获授权的自述。提取会保存全文和候选，审核决定哪些事实可用于 Mini-Me 聊天。Hindsight 管理台能看到未批准内容。</p>
+          <a id="hs-control" target="_blank" rel="noopener noreferrer">打开记忆图谱与管理台 ↗</a>
+          <label for="hs-text">长文本或语音转写 · 最多 10 万字符</label>
+          <textarea id="hs-text" rows="5" maxlength="100000"></textarea>
+          <div class="memory-actions">
+            <button id="hs-retain" type="button" class="sub">提取并待审</button>
+            <button id="hs-refresh" type="button" class="sub">刷新来源</button>
+          </div>
+          <label for="hs-sources">已导入来源 · 已批准条数</label>
+          <select id="hs-sources"></select>
+          <ul id="hs-facts"></ul>
+          <div class="memory-actions">
+            <button id="hs-approve" type="button" class="sub">仅批准勾选项</button>
+            <button id="hs-forget" type="button" class="sub">删除这份来源</button>
+          </div>
+          <label for="hs-question">检索预览</label>
+          <input id="hs-question" maxlength="1500" autocomplete="off">
+          <button id="hs-query" type="button" class="sub">查已批准的记录</button>
+          <p id="hs-note" role="status"></p>
+          <ul id="hs-results"></ul>
+        </details>
         <details id="memory" hidden>
           <summary>本地记忆</summary>
           <p>候选仅保存在本机，审核通过后才参与查询。用“主题/属性”关联同一件事，例如“露营/地点”和“露营/装备”。查记忆只使用当前问题。</p>
