@@ -37,3 +37,18 @@ class SpokenTests(unittest.TestCase):
         rewrite.side_effect = TimeoutError
         self.assertIsNone(plan("露营要备点啥", cards, rewrite))
         self.assertEqual(plan("露营带什么装备", cards, rewrite), "露营/装备")
+
+    def test_no_substring_or_absent_attribute_fallback(self):
+        import tempfile
+        from pathlib import Path
+        from mini_me.memory.workspace import Workspace
+        with tempfile.TemporaryDirectory() as d:
+            w = Workspace(Path(d))
+            try:
+                for key, value in [("露营/装备", "天幕"), ("比赛/地点", "青石"), ("装备", "球鞋")]:
+                    w.request(dict(action="save", key=key, value=value))
+                self.assertFalse(w.recall("我去哪儿露营").cards)
+                w.request(dict(action="save", key="露营/地点", value="青石湖"))
+                self.assertEqual([c.value for c in w.recall("上次去湖边露营要带啥").cards], ["天幕"])
+            finally:
+                w.close()

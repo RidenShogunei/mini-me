@@ -95,7 +95,8 @@ def plan(question, cards, rewrite=None):
             return None
         return f"{topic}/{attr}"
     if re.fullmatch(r"去哪儿?.+", raw) and raw.split("哪")[-1].removeprefix("儿") in topics:
-        return raw.split("哪")[-1].removeprefix("儿") + "/地点"
+        key = raw.split("哪")[-1].removeprefix("儿") + "/地点"
+        return key if any(c.key == key for c in cards) else None
     if any(t in raw for t in topics) or "在" in raw or any(
             c.key.partition("/")[2] in raw for c in scoped):
         return None
