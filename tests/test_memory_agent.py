@@ -33,7 +33,9 @@ class GuardTests(unittest.TestCase):
         b = Card("b", "local", "personal", "出游/装备", "手套", occurred_at=4)
         self.assertEqual(grounded_reply(Evidence((a,)), "帽子。"), ("帽子。", False))
         for ans in ["帽子更轻", "不是帽子", "帽子或鞋", ""]:
-            self.assertEqual(grounded_reply(Evidence((a,)), ans), ("我的装备是帽子。", True))
+            self.assertEqual(grounded_reply(Evidence((a,)), ans), ("帽子", True))
+        bird = Card("b", "local", "personal", "观鸟/物种", "夜鹭")
+        self.assertEqual(grounded_reply(Evidence((bird,)), "我的物种是夜鹭。"), ("夜鹭", True))
         text, fallback = grounded_reply(Evidence((b, a)), "手套更重")
         self.assertTrue(fallback)
         self.assertNotIn("重", text)

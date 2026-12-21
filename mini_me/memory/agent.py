@@ -261,26 +261,22 @@ def retrieve(manager, view, question, cards, conflicts, complete, trace):
 
 
 def grounded_reply(evidence, answer):
-    """Accept verbatim answers and simple first-person renderings, else show source values."""
+    """Preserve verbatim answers with optional punctuation, else show source values."""
     if not evidence.cards or evidence.conflict:
         return evidence.guard(""), True
     cards = evidence.cards
     if len(cards) == 1:
         card = cards[0]
         value = card.value
-        key = card.key.rsplit("/", 1)[-1]
         endings = ("", "。", "！", "呀", "啊", "啦", "呢")
-        variants = {value, f"我的{key}是{value}", f"{key}是{value}", f"我{key}是{value}"}
-        if value.startswith("我"):
-            variants.add(value.removeprefix("我"))
-        if any(answer.strip() == form + end for form in variants for end in endings):
+        if any(answer.strip() == value + end for end in endings):
             return answer, False
-        if value.startswith("我"):
-            return value, True
-        return f"我的{key}是{value}。", True
+        # Open-vocabulary labels describe objects and events as well as people.
+        # Adding a first-person subject can change who the statement is about.
+        return value, True
     if len({c.key for c in cards}) == 1 and all(c.occurred_at for c in cards):
-        lines = [f"{date.fromordinal(c.occurred_at).isoformat()} 的{c.key.rsplit('/', 1)[-1]}是{c.value}"
+        lines = [f"{date.fromordinal(c.occurred_at).isoformat()} · {c.value}"
                  for c in sorted(cards, key=lambda c: c.occurred_at)]
     else:
-        lines = [f"{c.key}是{c.value}" for c in cards]
-    return "。".join(lines) + "。", True
+        lines = [f"{c.key} · {c.value}" for c in cards]
+    return "\n".join(lines), True
