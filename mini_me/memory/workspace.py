@@ -9,6 +9,7 @@ from .manager import Claim, MemoryManager
 from .search import Search
 from .query import plan, local_rewriter
 from .store import Evidence, Store
+from .temporal import events
 
 
 def field(payload, name, limit):
@@ -101,6 +102,7 @@ class Workspace:
         question = question.strip()
         revision = (self.store.version(), view["day"])
         cards, _ = self.store.visible(**view)
+        raw = question
         question = plan(question, cards, self.rewrite)
         if not question or self.store.version() != revision[0]:
             return Evidence()
@@ -117,7 +119,20 @@ class Workspace:
                 self._discard()
                 logging.getLogger(__name__).warning("graph projection unavailable: %s",
                                                     type(exc).__name__)
-        return asyncio.run(self.manager.lookup(question, **view))
+        answer = events(raw, question, cards)
+        if self.store.version() != revision[0]:
+            return Evidence()
+        if answer is None:
+            return asyncio.run(self.manager.lookup(question, **view))
+        if self.backend and answer.cards:
+            group = self.manager.graph.group_id(view["scope"], view["subject"])
+            try:
+                for card in answer.cards:
+                    if card.id not in self.backend.event_cards(group, card.event_id):
+                        return Evidence()
+            except Exception:
+                self._discard()
+        return answer if self.store.version() == revision[0] else Evidence()
 
     def _extract_claims(self, text):
         from langsmith import tracing_context

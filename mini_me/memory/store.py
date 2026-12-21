@@ -35,7 +35,8 @@ class Card:
         if (self.privacy not in ("private", "shareable", "public")
                 or any(not isinstance(v, str) or len(v) > 128 or not v.isprintable()
                        or v != v.strip() for v in (self.event_id, self.entity_id))
-                or self.occurred_at is not None and type(self.occurred_at) is not int):
+                or self.occurred_at is not None and (type(self.occurred_at) is not int
+                                                     or not 1 <= self.occurred_at <= 3652059)):
             raise ValueError("invalid event or privacy metadata")
 
     def text(self):
@@ -217,6 +218,10 @@ class Evidence:
             return "没有可核实的记录，请明确说不确定，不要猜。"
         facts = [dict(主体=c.subject, 属性=c.key, 内容=c.value, 原因=c.reason,
                       生效=c.since, 失效=c.until) for c in self.cards]
+        for fact, card in zip(facts, self.cards):
+            if card.event_id:
+                fact["事件"] = card.event_id
+                fact["发生日"] = card.occurred_at
         if changes:
             for fact, card in zip(facts, self.cards):
                 if card.replaces:

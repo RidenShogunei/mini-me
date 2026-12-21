@@ -52,7 +52,12 @@ class GraphitiIndex:
             name=card.key,
             fact=card.text(),
             group_id=group,
-            attributes={"card_id": card.id},
+            attributes={
+                "card_id": card.id,
+                "event_id": getattr(card, "event_id", "") or "",
+                "entity_id": getattr(card, "entity_id", "") or "",
+                "occurred_at": getattr(card, "occurred_at", None),
+            },
         )
         result = await self.client.add_triplet(source, edge, target)
         if not any(e.group_id == group and e.attributes.get("card_id") == card.id

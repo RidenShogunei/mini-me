@@ -46,12 +46,14 @@ def plan(question, cards, rewrite=None):
     if not q or re.search(r"哥哥|姐姐|弟弟|妹妹|老婆|老公|儿子|女儿|爷爷|奶奶|亲戚|孩子|老师|"
                           r"同事|朋友|同学|领导|家人|队友|我们|你们|谁的|他们|她", q):
         return None
+    if q.startswith("对比") and any(c.key == q[2:] and c.event_id for c in cards):
+        return q[2:]
     if any(c.key == q for c in cards):
         return q
     if (re.match(r"^(?:我|你|本人)?在", q) and re.search(r"与|和|、", q)
             and personal_question(q, cards)):
         return q
-    raw = re.sub(r"^(?:请问|还记得)?(?:我|你|本人)?的?(?:现在|上次|这次|第一次|最近)?", "", q)
+    raw = re.sub(r"^(?:请问|还记得)?(?:我|你|本人)?的?(?:现在|上次|这次|第一次|最近|最后一次|最早)?", "", q)
     if re.fullmatch(r"(?:住的?|在)?(?:哪[个座儿]?|什么)?城市(?:是|叫)?(?:什么|哪|啥)?[啊呢吗]?|住哪儿?[啊呢吗]?", raw):
         return "城市" if any(c.key == "城市" for c in cards) else None
 

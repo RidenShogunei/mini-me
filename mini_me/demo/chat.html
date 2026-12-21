@@ -58,6 +58,10 @@
             <p id="pending-note" role="status"></p>
           </div>
           <form id="memory-form">
+            <label for="memory-event">事件编号（可选，同一次经历使用同一编号）</label>
+            <input id="memory-event" maxlength="128" placeholder="例如 trip1">
+            <label for="memory-date">发生日（可选）</label>
+            <input type="date" id="memory-date" max="9999-12-31">
             <label for="memory-key">属性名</label>
             <input id="memory-key" name="key" minlength="2" placeholder="例如 城市 或 露营/地点" maxlength="40" autocomplete="off" required>
             <label for="memory-value">内容</label>

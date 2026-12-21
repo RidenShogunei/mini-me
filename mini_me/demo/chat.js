@@ -10,10 +10,11 @@ const chats = Object.fromEntries([...model.options].map(({value}) => [value, []]
 let busy = false;
 let memoryEnabled = false;
 let memoryReplaceId = "";
+let editingCard = null;
 let memoryBusy = false;
 let pendingClaims = [];
 
-const memoryFields = ["extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use", "organize", "pending-refresh", "pending-approve", "pending-reject"];
+const memoryFields = ["memory-event", "memory-date", "extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use", "organize", "pending-refresh", "pending-approve", "pending-reject"];
 
 function setMemoryBusy(disabled) {
   memoryBusy = disabled;
@@ -77,7 +78,7 @@ function paintCards(list, cards, editable) {
   for (const card of cards || []) {
     const item = document.createElement("li");
     const key = document.createElement("strong");
-    key.textContent = card.key ?? "";
+    key.textContent = [card.event_id, card.key].filter(Boolean).join(" · ");
     const value = document.createElement("p");
     value.textContent = card.value ?? "";
     item.append(key, value);
@@ -92,6 +93,11 @@ function paintCards(list, cards, editable) {
         byId("memory-key").value = card.key ?? "";
         byId("memory-value").value = card.value ?? "";
         memoryReplaceId = card.id ?? "";
+        editingCard = card;
+        byId("memory-event").value = card.event_id || "";
+        byId("memory-event").readOnly = true;
+        byId("memory-date").value = card.occurred_at ?
+          new Date((card.occurred_at - 719163) * 86400000).toISOString().slice(0, 10) : "";
         byId("memory-key").readOnly = true;
         byId("memory-cancel").hidden = false;
       };
@@ -186,6 +192,8 @@ function selectedDecisions(approve) {
 function resetEditor() {
   byId("memory-form").reset();
   memoryReplaceId = "";
+  editingCard = null;
+  byId("memory-event").readOnly = false;
   byId("memory-key").readOnly = false;
   byId("memory-preview").replaceChildren();
   byId("memory-preview-graph").textContent = "";
@@ -244,7 +252,10 @@ byId("memory-form").onsubmit = async (event) => {
     const result = await request("/api/memory", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({action: "save", key, value, replaces}),
+      body: JSON.stringify({action: "save", key, value, replaces,
+        event_id: byId("memory-event").value.trim(), entity_id: editingCard?.entity_id || "",
+        privacy: editingCard?.privacy || "private",
+        occurred_at: byId("memory-date").value ? byId("memory-date").valueAsNumber / 86400000 + 719163 : null}),
     });
     paintCards(byId("memory-list"), result.cards, true);
     byId("memory-graph").textContent = result.graph ? "图谱：开" : "图谱：关";
