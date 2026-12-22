@@ -1,13 +1,13 @@
 """V4.0. Hindsight owns the documents, extraction, persistence, graph and recall.
 
-The local approval file holds only source IDs, approved fact fingerprints and a
-revision, never a second copy of the content or a parallel retrieval index.
+Local state stores permissions, dates and hashes, never a second transcript.
 """
 import hashlib
 import json
 import os
 import re
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -59,6 +59,11 @@ class Hindsight:
         if not result.get("success") or result.get("is_async"):
             raise ValueError("未确认提取完成，请先刷新来源再重试")
         return result.get("usage")
+
+    def original(self, source):
+        if not re.fullmatch("[0-9a-f]{32}", source):
+            raise ValueError("无效的来源")
+        return self.api("/documents/" + source)["original_text"]
 
     def facts(self, source):
         rows = []
@@ -142,23 +147,55 @@ class HindsightWorkspace:
     def check(self, question, evidence, text):
         return review(question, [c.value for c in evidence.cards], text, self.complete)
 
+    def _retain(self, payload, journal):
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > 100000:
+            raise ValueError("请输入 1 到 100000 个字符的转写内容")
+        if payload.get("consent") is not True:
+            raise ValueError("请先确认本次传输与保存")
+        source = uuid.uuid4().hex
+        self._sources()[source] = {}
+        if payload.get("journal") is True:
+            journal[source] = dict(at=datetime.now().astimezone().isoformat(timespec="seconds"),
+                                   digest=fingerprint({"text": text}), candidate=False)
+        self._save()
+        self.backend.retain(source, text)
+        return source, text
+
+    def _approve(self, source, payload, rows, original):
+        sources = self._sources()
+        journal = self.state["journal"]
+        requested = payload.get("approved")
+        known = {x["id"]: fingerprint(x) for x in rows}
+        if (not isinstance(requested, dict)
+                or any(k not in known or known[k] != v for k, v in requested.items())):
+            raise ValueError("记忆内容已变化，请重新审核")
+        candidate = payload.get("candidate") is True
+        if candidate and (source not in journal or not requested or
+                          not original or fingerprint({"text": original}) != journal[source]["digest"]):
+            raise ValueError("请确认至少一条记忆并核对原文是否有变更")
+        if source in journal:
+            journal[source]["candidate"] = candidate
+        sources[source] = requested.copy()
+        self._save()
+
+    def _original(self, source):
+        try:
+            return self.backend.original(source)
+        except ValueError:
+            # A missing document must not block revocation.
+            return None
+
     def request(self, payload):
         action = payload.get("action")
         sources = self._sources()
+        journal = self.state.setdefault("journal", {})
         if action == "banks":
             return dict(banks=self.backend.banks())
         if action == "sources":
-            return dict(sources=[dict(id=k, count=len(v)) for k, v in reversed(sources.items())])
+            return dict(sources=[dict(id=k, count=len(v), **journal.get(k, {})) for k, v in reversed(sources.items())])
         if action == "retain":
-            text = payload.get("text")
-            if not isinstance(text, str) or not text.strip() or len(text) > 100000:
-                raise ValueError("请输入 1 到 100000 个字符的转写内容")
-            if payload.get("consent") is not True:
-                raise ValueError("请先确认本次传输与保存")
-            source = uuid.uuid4().hex
-            sources[source] = {}
-            self._save()
-            self.backend.retain(source, text)
+            source, text = self._retain(payload, journal)
         elif action == "query":
             q = payload.get("question")
             if not isinstance(q, str) or not q.strip() or len(q) > 1500:
@@ -172,6 +209,7 @@ class HindsightWorkspace:
                 raise ValueError("无效的来源")
             if action == "forget":
                 sources[source] = {}
+                journal.pop(source, None)
                 self._save()
                 self.backend.delete(source)
                 del sources[source]
@@ -180,13 +218,11 @@ class HindsightWorkspace:
             if action not in ("inspect", "approve"):
                 raise ValueError("无效的来源操作")
         rows = self.backend.facts(source)
+        original = None
+        if source in journal:
+            original = text if action == "retain" else self._original(source)
         if action == "approve":
-            requested = payload.get("approved")
-            known = {x["id"]: fingerprint(x) for x in rows}
-            if (not isinstance(requested, dict)
-                    or any(k not in known or known[k] != v for k, v in requested.items())):
-                raise ValueError("记忆内容已变化，请重新审核")
-            sources[source] = requested.copy()
-            self._save()
-        return dict(source=source, facts=[dict(id=x["id"], text=x["text"], digest=fingerprint(x),
-                                               approved=self._approved(x)) for x in rows])
+            self._approve(source, payload, rows, original)
+        return dict(source=source, journal=journal.get(source), original=original,
+                    facts=[dict(id=x["id"], text=x["text"], digest=fingerprint(x),
+                                approved=self._approved(x)) for x in rows])

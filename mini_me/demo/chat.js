@@ -27,6 +27,7 @@ const memoryFields = ["memory-privacy", "share-once", "memory-event", "memory-da
 function setMemoryBusy(disabled) {
   for (const item of byId("hs").querySelectorAll("button,input,select,textarea")) item.disabled = disabled;
   memoryBusy = disabled;
+  if (hs) journal.sync();
   for (const id of memoryFields) byId(id).disabled = disabled;
   for (const button of byId("memory-list").querySelectorAll("button")) button.disabled = disabled;
   for (const box of byId("pending-list").querySelectorAll("input")) box.disabled = disabled;
@@ -50,10 +51,46 @@ function showFacts(facts) {
     input.checked = fact.approved;
     input.value = fact.id;
     input.dataset.digest = fact.digest;
-    label.append(input, document.createTextNode(" " + fact.text));
+    const [main, ...fields] = fact.text.split(/ \| (?=(?:When|Where|Involving|Why|What|Who):)/);
+    const content = document.createElement("span");
+    content.textContent = main;
+    const names = {When: "时间", Where: "地点", Involving: "涉及", Why: "原因", What: "事件", Who: "人物"};
+    for (const field of fields) {
+      const detail = document.createElement("small");
+      detail.textContent = field.replace(/^(\w+):\s*/, (_, key) => names[key] + "  ");
+      content.append(detail);
+    }
+    label.append(input, content);
     item.append(label);
     list.append(item);
   }
+}
+
+function listStories(docs) {
+  const stories = byId("stories");
+  stories.replaceChildren();
+  if (!docs.length) stories.textContent = "第一段故事生成后，会出现在这里。";
+  const options = docs.map((doc, i) => {
+    const name = doc.at ? new Date(doc.at).toLocaleString("zh-CN", {
+      month: "long", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "导入记录 · " + doc.id.slice(0, 8);
+    const detail = doc.count ? doc.count + " 条可用于对话" : "待确认";
+    if (i < 3) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "line";
+      const state = document.createElement("small");
+      state.textContent = (doc.candidate ? "训练候选 · " : "") + detail + "  →";
+      row.append(name, state);
+      row.onclick = () => {
+        byId("hs-sources").value = doc.id;
+        location.hash = "review";
+        hsRun("inspect");
+      };
+      stories.append(row);
+    }
+    return new Option(name + " · " + detail, doc.id);
+  });
+  byId("hs-sources").replaceChildren(...options);
 }
 
 async function hsRun(action) {
@@ -69,9 +106,14 @@ async function hsRun(action) {
       hs.judge + " 的 " + hs.model + " 选取证据？"))) return;
   if (action === "forget" && (!source || !confirm("确认删除该来源全文和相关事实？此操作无法撤销。"))) return;
   if (action === "approve" && !source) return;
-  memoryBusy = true;
+  if (action === "approve" && byId("candidate").checked && !byId("hs-facts").querySelector("input:checked")) {
+    note.textContent = "加入训练候选前，请先选中至少一条记忆。";
+    return;
+  }
   setMemoryBusy(true);
   byId("hs-results").replaceChildren();
+  note.classList.remove("issue");
+  if (action === "retain") byId("hs-retain").textContent = "正在生成…";
   note.textContent = action === "retain" ? "Hindsight 正在提取长文本，完成前请勿重复提交…" : "正在处理…";
   try {
     if (action === "query") {
@@ -86,29 +128,44 @@ async function hsRun(action) {
     }
     let result;
     if (action === "retain") {
-      result = await hsAction("retain", {text, consent: true});
-      byId("hs-text").value = "";
+      result = await hsAction("retain", {text, consent: true, journal: true});
+      journal.submitted();
     } else if (action === "approve") {
       const approved = Object.fromEntries([...byId("hs-facts").querySelectorAll("input:checked")]
         .map(box => [box.value, box.dataset.digest]));
-      result = await hsAction("approve", {source, approved});
+      result = await hsAction("approve", {source, approved, candidate: byId("candidate").checked});
+      clearV8History();
     } else if (action === "forget") {
       await hsAction("forget", {source});
+      clearV8History();
     }
     showFacts([]);
     const docs = (await hsAction("sources")).sources;
-    sources.replaceChildren(...docs.map(d => new Option(d.id.slice(0, 8) + " · " + d.count + " 条", d.id)));
+    listStories(docs);
     const selected = result?.source || source;
     if (docs.some(d => d.id === selected)) sources.value = selected;
     if (!result && sources.value) result = await hsAction("inspect", {source: sources.value});
     showFacts(result?.facts || []);
-    if (action === "retain" && location.hash === "#record") location.hash = "review";
-    note.textContent = result ? "共 " + result.facts.length + " 条。修改勾选后请保存审批结果。" : "尚无来源";
+    byId("story-result").hidden = !result;
+    byId("story-original").hidden = !result?.original;
+    byId("original").textContent = result?.original || "";
+    byId("candidate-option").hidden = !result?.journal;
+    byId("candidate").checked = !!result?.journal?.candidate;
+    byId("candidate-status").textContent = result?.journal?.candidate ? "训练候选 · 待独立审核" : "";
+    if (action === "retain" && !byId("record").hidden) location.hash = "review";
+    note.textContent = !result ? "尚无记录，先讲一段故事吧。" :
+      !result.facts.length ? "没有提取到事实，请检查原文或刷新。" :
+      action === "approve" ? "已保存，" + result.facts.filter(f => f.approved).length + " 条可用于对话。" : "";
   } catch (error) {
-    if (action !== "query") { showFacts([]); sources.replaceChildren(); }
+    note.classList.add("issue");
+    if (action !== "query") {
+      showFacts([]);
+      byId("story-result").hidden = true;
+      sources.replaceChildren();
+    }
     note.textContent = error.message + "。请先刷新来源。";
   } finally {
-    memoryBusy = false;
+    if (action === "retain") byId("hs-retain").textContent = "生成记忆";
     setMemoryBusy(false);
     workspace.syncSource();
   }
@@ -472,7 +529,7 @@ byId("reset").onclick = () => {
 
 byId("compose").onsubmit = async (event) => {
   event.preventDefault();
-  if (busy || memoryBusy || !message.value.trim() || !model.value) return;
+  if (busy || memoryBusy || message.readOnly || !message.value.trim() || !model.value) return;
   const key = model.value;
   const entries = chats[key];
   const turn = {role: "user", content: message.value.trim()};

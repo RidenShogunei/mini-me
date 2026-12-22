@@ -1,0 +1,2 @@
+# Optional CPU streaming dictation for the V4 workbench.
+sherpa-onnx==2.0.4

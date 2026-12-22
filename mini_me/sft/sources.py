@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,11 +142,32 @@ def _validate(row):
     return ""
 
 
-def load(wechat=None, chatgpt=None, history=()):
-    if not (wechat or chatgpt or history):
+def _read_journal(path, pool):
+    """Resolve opted-in originals locally. Freeze the selection in the review checksum."""
+    from mini_me.memory.hindsight import Hindsight, fingerprint
+
+    bank = path.stem
+    api = Hindsight(os.environ.get("MINIME_HS_URL", "http://127.0.0.1:8894"), bank)
+    state = json.loads(path.read_text(encoding="utf8"))
+    items = {key: info for key, info in state.get("journal", {}).items()
+             if info.get("candidate") is True and state["sources"].get(key)}
+    snapshot = json.dumps([bank, items], sort_keys=True).encode()
+    pool.sources["journal"] = hashlib.sha256(snapshot).hexdigest()
+    for key, info in items.items():
+        original = api.original(key)
+        if fingerprint({"text": original}) != info["digest"]:
+            raise ValueError("训练候选原文已变更")
+        ref = f"journal:{bank}:{key}"
+        day = info["at"][:10]
+        yield Record(ref, "journal:" + day, (ref,), (("user", day + " 今天想记住什么？"),),
+                     original, "journal", "review")
+
+
+def load(wechat=None, chatgpt=None, history=(), journal=None):
+    if not (wechat or chatgpt or history or journal):
         raise ValueError("需要至少一个清洗快照")
     pool = Pool({}, {}, Counter())
-    inputs = [(wechat, _read_wechat), (chatgpt, _read_chatgpt)]
+    inputs = [(wechat, _read_wechat), (chatgpt, _read_chatgpt), (journal, _read_journal)]
     inputs.extend((folder, _read_history) for folder in history)
     for folder, reader in inputs:
         if folder:

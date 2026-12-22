@@ -48,6 +48,59 @@ class ApprovalTests(unittest.TestCase):
         self.rows[0]["text"] = "修改后的记录"
         self.assertFalse(self.workspace.recall("通勤", consent=True).cards)
 
+    def test_journal_opt_in_original_revocation_and_drift(self):
+        from mini_me.sft.sources import load
+        text = "今天在公园看到了两只鸭子。"
+        doc = self.ask(dict(action="retain", journal=True, text=text, consent=True))
+        key = doc["source"]
+        approvals = {"1": doc["facts"][0]["digest"]}
+        action = dict(action="approve", source=key, approved=approvals)
+        self.ask(action)
+        path = self.workspace.path
+        self.assertFalse(load(journal=path).records)
+        self.backend.original.return_value = text
+        self.ask(dict(action, candidate=True))
+        self.assertNotIn(text, json.loads(path.read_text())["journal"][key].values())
+        with patch.object(Hindsight, "original", return_value=text):
+            pool = load(journal=path)
+            self.assertEqual([r.answer for r in pool.records.values()], [text])
+        with patch.object(Hindsight, "original", return_value="更新"):
+            with self.assertRaises(ValueError):
+                load(journal=path)
+        self.ask(dict(action, candidate=False))
+        self.assertFalse(load(journal=path).records)
+        self.ask(dict(action, candidate=True))
+        self.ask(dict(action="forget", source=key))
+        self.assertFalse(load(journal=path).records)
+
+    def test_journal_build_keeps_real_words_and_separates_days(self):
+        from mini_me.sft.samples import build
+        from mini_me.sft.sources import load
+        from datetime import datetime, timezone
+        texts = {}
+        self.backend.original.side_effect = texts.__getitem__
+        for day in (1, 2, 3):
+            with patch("mini_me.memory.hindsight.datetime") as clock:
+                clock.now.return_value = datetime(2026, 9, day, 12, tzinfo=timezone.utc)
+                text = f"今天在公园看到了{day}只鸭子。"
+                doc = self.ask(dict(action="retain", journal=True, text=text, consent=True))
+            key = doc["source"]
+            texts[key] = text
+            self.ask(dict(action="approve", source=key, candidate=True,
+                          approved={"1": doc["facts"][0]["digest"]}))
+        with patch.object(Hindsight, "original", side_effect=texts.__getitem__):
+            pool = load(journal=self.workspace.path)
+        review = dict(schema="mini-me.review.v1", sources=pool.sources,
+                      decisions=[dict(ref=r.ref, status="approved", group=r.event)
+                                 for r in pool.records.values()])
+        out = self.folder / "snapshot"
+        report = build(pool, review, out)
+        self.assertEqual(report["counts"], {"train": 1, "validation": 1, "test": 1})
+        self.assertFalse(report["training"])
+        actual = {json.loads((out / (name + ".jsonl")).read_text(encoding="utf8"))["completion"][0]["content"]
+                  for name in report["counts"]}
+        self.assertEqual(actual, set(texts.values()))
+
     def test_wrong_source_and_stale_digest(self):
         self.approve()
         self.rows[0]["document_id"] = "wrong"

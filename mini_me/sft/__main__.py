@@ -13,6 +13,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("audit", "build", "measure", "preflight"):
         cmd = sub.add_parser(name)
+        cmd.add_argument("--journal", type=Path, help="口述候选的本机审核文件，需启动 Hindsight")
         cmd.add_argument("--wechat", type=Path, help="WeClone 运行目录")
         cmd.add_argument("--chatgpt", type=Path, help="通用清洗快照，只读 ChatGPT 记录")
         cmd.add_argument("--history", type=Path, action="append", default=[],
@@ -28,7 +29,7 @@ def main():
         if name == "preflight":
             cmd.add_argument("--samples", type=Path, required=True)
     args = parser.parse_args()
-    pool = load(args.wechat, args.chatgpt, args.history)
+    pool = load(args.wechat, args.chatgpt, args.history, args.journal)
     if args.command == "audit":
         report = inventory(pool)
     elif args.command == "build":

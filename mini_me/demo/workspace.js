@@ -5,6 +5,7 @@
 const workspace = (() => {
   const {views, url, parse} = workbenchRoutes;
   const icons = {
+    mic: "M8 6a4 4 0 1 1 8 0v6a4 4 0 0 1-8 0z M5 11v1a7 7 0 0 0 14 0v-1 M12 19v3 M9 22h6",
     chat: "M5 18a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-7l-6 4z M8 9h8 M8 13h5",
     pen: "M4 16 16 4l4 4L8 20l-5 1z M13 7l4 4 M13 20h8",
     check: "M8 4H5v17h14V4h-3 M8 2h8v5H8z M8 13l3 3 5-5",
@@ -82,6 +83,7 @@ const workspace = (() => {
   function markPage(target) {
     const links = [...byId("rail").querySelectorAll('a[href^="#"]:not(.brand)')];
     const active = links.find(link => link.hash.split("?")[0] === "#" + target) || links[0];
+    if (active.closest("details")) active.closest("details").open = true;
     page = active.hash.slice(1).split("?")[0];
     for (const link of links) {
       if (link === active) link.setAttribute("aria-current", "page");
@@ -183,6 +185,7 @@ const workspace = (() => {
     clearTimeout(fallbackTimer);
     const [target, params] = location.hash.slice(1).split("?");
     markPage(target);
+    journal.leave(page);
     const browsing = Object.hasOwn(views, page);
     document.body.classList.remove("nav-open");
     byId("personal").hidden = browsing;
@@ -205,7 +208,8 @@ const workspace = (() => {
     bank = hs.bank;
     document.body.classList.add("workbench");
     byId("rail").hidden = byId("bar").hidden = byId("welcome").hidden = false;
-    byId("personal").textContent = "个人库 · " + hs.bank;
+    byId("personal").textContent = hs.bank === "mini-me-personal" ? "个人记忆库" : hs.bank;
+    journal.start();
     byId("extractor").textContent = hs.retain;
     for (const node of document.querySelectorAll("[data-icon]")) {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -218,7 +222,9 @@ const workspace = (() => {
     }
     byId("menu").onclick = () => document.body.classList.toggle(
       matchMedia("(max-width: 820px)").matches ? "nav-open" : "nav-closed");
-    byId("rail").onclick = () => document.body.classList.remove("nav-open");
+    byId("rail").onclick = event => {
+      if (event.target.closest("a")) document.body.classList.remove("nav-open");
+    };
     byId("bank").onchange = event => go(event.target.value);
     byId("reload").onclick = route;
     byId("native-tools").onclick = event => {

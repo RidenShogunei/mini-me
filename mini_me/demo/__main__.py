@@ -15,6 +15,7 @@ from pathlib import Path
 
 from mini_me.clean.pipeline import _digest
 from mini_me.demo.prompts import prompt_ids
+from mini_me.demo.speech import Dictation
 from mini_me.demo.repetition import chat_reply
 from mini_me.sft.compare import decode
 from mini_me.sft.results import read
@@ -97,6 +98,7 @@ class Engine:
         # A stale tab must not authorize a different endpoint after restart.
         self.route_id = secrets.token_hex(16)
         self.root = root
+        self.speech = Dictation(root.parent / "memory-v4") if self.hindsight else None
         self.v8_base = root.parent / "base-check" / "models" / "Qwen3.5-4B"
         self.base = None
         self.guard = threading.Lock()
@@ -295,7 +297,7 @@ class Handler(BaseHTTPRequestHandler):
         engine = self.server.engine
         if chat_page and engine.hindsight:
             port = _validated_loopback_ui_port(engine.memory)
-            policy += f"; frame-src http://127.0.0.1:{port}"
+            policy += f"; frame-src http://127.0.0.1:{port}; media-src 'self' blob:"
         return policy
 
     def send(self, status, value, mime="application/json", *, chat_page=False):
@@ -335,6 +337,9 @@ class Handler(BaseHTTPRequestHandler):
         assets = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
                   "/app.js": ("app.js", "text/javascript"), "/chat": ("chat.html", "text/html"),
                   "/chat.js": ("chat.js", "text/javascript"),
+                  "/journal.js": ("journal.js", "text/javascript"),
+                  "/capture.js": ("capture.js", "text/javascript"),
+                  "/journal.css": ("journal.css", "text/css"),
                   "/routes.js": ("hindsight/routes.js", "text/javascript"),
                   "/workspace.js": ("workspace.js", "text/javascript"),
                   "/workspace.css": ("workspace.css", "text/css")}
@@ -349,7 +354,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local() or self.headers.get("Origin") != "http://" + self.server.host:
             return self.send(403, {})
-        if self.path not in ("/api/generate", "/api/memory") or self.headers.get_content_type() != "application/json":
+        if (self.path not in ("/api/generate", "/api/memory", "/api/speech")
+                or self.headers.get_content_type() != "application/json"):
             return self.send(404, {})
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -357,6 +363,11 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= limit:
                 return self.send(413, {})
             payload = json.loads(self.rfile.read(length))
+            if self.path == "/api/speech":
+                engine = self.server.engine
+                if not engine.speech or not isinstance(payload, dict) or payload.get("route_id") != engine.route_id:
+                    raise ValueError("语音服务已变化，请刷新页面")
+                return self.send(200, engine.speech.process(payload))
             if self.path == "/api/memory":
                 return self.send(200, self.server.engine.memory_request(payload))
             job = self.server.engine.start(payload)
