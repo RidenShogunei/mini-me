@@ -13,18 +13,9 @@ from .adapter import quantized
 from .heldout import cases, distractors, overlap, summary, validation_metrics
 from .multiturn import read_context
 from .preflight import check, tokenizer, tokenizer_id
+from .results import read, store
 from .samples import digest
 from .sources import load, read_checked
-
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf8"))
-
-
-def store(path, obj):
-    tmp = path.with_suffix(".partial")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, allow_nan=False), encoding="utf8")
-    tmp.replace(path)
 
 
 def resolve(args, tok, *, split="test"):

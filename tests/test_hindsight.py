@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from mini_me.demo.__main__ import Engine
 from mini_me.memory.hindsight import Hindsight, HindsightWorkspace, select
 from mini_me.memory.long_cases import transcript
 from mini_me.memory.provider import Chat, endpoint, request
-from mini_me.memory.start_v4 import settings
+from mini_me.memory.start_v4 import main as launch, settings
 
 
 class ApprovalTests(unittest.TestCase):
@@ -87,6 +88,20 @@ class ApprovalTests(unittest.TestCase):
 
 
 class ProviderTests(unittest.TestCase):
+    def test_launcher_passes_options_without_overwriting_argv(self):
+        with tempfile.TemporaryDirectory() as folder:
+            argv = ["launcher", "--config", str(Path(folder) / "test.json"), "--no-browser"]
+            with patch.object(sys, "argv", argv), patch("mini_me.demo.__main__.main") as serve, \
+                    patch("mini_me.memory.start_v4.settings", return_value={"MINIME_HS_URL": "local"}), \
+                    patch("mini_me.memory.start_v4.request", side_effect=[None, {"status": "healthy"}]), \
+                    patch("shutil.which", return_value="docker"), patch.dict(os.environ), \
+                    patch("subprocess.run", return_value=Mock(returncode=0)):
+                launch()
+                self.assertIs(sys.argv, argv)
+                options, = serve.call_args.args
+                self.assertEqual(options[-2:], ["--hindsight", "mini-me-personal"])
+                self.assertNotIn("--open", options)
+
     @patch.dict(os.environ, {"TEST_HS_PROVIDER": "dummy-value"})
     def test_independent_model_configs(self):
         with tempfile.TemporaryDirectory() as folder:

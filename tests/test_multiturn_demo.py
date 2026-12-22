@@ -4,8 +4,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from mini_me.demo.__main__ import Engine, Handler, LocalServer, chat_options, validate_request
+from mini_me.demo.prompts import V8_ROLE, prompt_ids
 from mini_me.sft.context_report import history_echo
 from mini_me.sft.multiturn import fitted_prompt, read_context
 
@@ -15,6 +17,16 @@ def message(role, content):
 
 
 class ContextTests(unittest.TestCase):
+    def test_v8_includes_evidence_once_without_mutating_chat(self):
+        tok = Mock()
+        tok.apply_chat_template.return_value = {"input_ids": [4, 2]}
+        rows = [message("system", "合成证据"), message("user", "问题")]
+        self.assertEqual(prompt_ids(tok, rows, v8=True, thinking=False, protection=True), [4, 2])
+        tok.apply_chat_template.assert_called_once_with(
+            [message("system", V8_ROLE + "\n合成证据"), rows[1]],
+            tokenize=True, add_generation_prompt=True, enable_thinking=False)
+        self.assertEqual(rows[0]["content"], "合成证据")
+
     def test_v8_requires_its_own_base_and_weights(self):
         with tempfile.TemporaryDirectory() as tmp:
             engine = Engine(Path(tmp) / "sft")

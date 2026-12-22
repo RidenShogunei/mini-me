@@ -63,10 +63,11 @@ class Workspace:
             raise
 
     def _open(self, folder):
-        import jieba  # Fail at opt-in, not after the first write.
+        # Verify optional backends before creating personal files or accepting writes.
+        import jieba  # noqa: F401
         if self.use_graph:
-            import real_ladybug
-            from graphiti_core.edges import EntityEdge
+            import real_ladybug  # noqa: F401
+            from graphiti_core.edges import EntityEdge  # noqa: F401
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.store = Store(folder / "personal.sqlite")
         self.manager = MemoryManager(Search(self.store, self.encoder))

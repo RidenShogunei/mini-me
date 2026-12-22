@@ -51,7 +51,7 @@ def _parse(text, inline):
 def _turns(messages, merge_minutes):
     # An excluded message is a barrier. Never pair a reply with an earlier valid turn across it.
     turn = []
-    prior = None
+    start = prior = None
     event = 0
     for seq, when, name, text in messages:
         role = "self" if name == "我" else "peer"

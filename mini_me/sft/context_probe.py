@@ -3,7 +3,7 @@
 import time
 from pathlib import Path
 
-from .compare import store
+from .results import store
 
 # Each option is correct once for the same final question.
 PROBLEMS = (

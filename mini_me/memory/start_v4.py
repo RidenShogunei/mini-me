@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -87,11 +86,11 @@ def main():
         raise SystemExit("Hindsight 未就绪，请检查 Docker 日志")
     os.environ.update({k: v for k, v in env.items() if k.startswith("MINIME_")})
     from mini_me.demo.__main__ import main as serve
-    sys.argv = ["mini_me.demo", "--root", str(folder.parent / "sft"), "--port", "8804",
-                "--memory-dir", str(folder / "approvals"), "--hindsight", "mini-me-personal"]
+    options = ["--root", str(folder.parent / "sft"), "--port", "8804",
+               "--memory-dir", str(folder / "approvals"), "--hindsight", "mini-me-personal"]
     if not args.no_browser:
-        sys.argv.append("--open")
-    serve()
+        options.append("--open")
+    serve(options)
 
 
 if __name__ == "__main__":

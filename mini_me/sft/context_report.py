@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from mini_me.clean.pipeline import REPO, _digest
-from .compare import read, store
+from .results import read, store
 from .heldout import normalized
 from .multiturn import fitted_prompt, read_context
 from .preflight import tokenizer

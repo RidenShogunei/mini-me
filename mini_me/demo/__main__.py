@@ -14,16 +14,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from mini_me.clean.pipeline import _digest
-from mini_me.demo.qwen35 import brief_prompt
-from mini_me.demo.repetition import chat_reply, repair_history
-from mini_me.sft.compare import decode, read
+from mini_me.demo.prompts import prompt_ids
+from mini_me.demo.repetition import chat_reply
+from mini_me.sft.compare import decode
+from mini_me.sft.results import read
 from mini_me.sft.preflight import tokenizer, tokenizer_id
 
 HERE = Path(__file__).resolve().parent
 MODELS = {"v5": "qlora-high", "v6": "qlora-v6", "v7": "qlora-v7", "v8": "qlora-v8"}
-V8_ROLE = ("你是对话中原先的回复者。请用自然的中文口语直接接对方最后一句，优先回应最新条件，通常一两句话就够。"
-           "只根据对话和记录说自己的具体经历、近况、计划或承诺。分清自己和别人、过去和现在。"
-           "有冲突先核实，没依据就别编，不要代替对方说话。不要解释自己的回答。")
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -65,21 +63,6 @@ def chat_options(payload):
     if (thinking and models != ["v8"]) or (not chat and (thinking or protection)):
         raise ValueError("所选模式不支持此聊天设置")
     return chat, thinking, protection
-
-
-def prompt_ids(tok, messages, *, v8, thinking, protection):
-    prompt = repair_history(messages) if protection else messages
-    if v8:
-        role = V8_ROLE
-        if prompt[0]["role"] == "system":
-            role += "\n" + prompt[0]["content"]
-            prompt = prompt[1:]
-        prompt = [dict(role="system", content=role), *prompt]
-    if thinking:
-        return brief_prompt(tok, prompt)
-    encoded = tok.apply_chat_template(prompt, tokenize=True, add_generation_prompt=True,
-                                      enable_thinking=False)
-    return encoded if isinstance(encoded, list) else encoded["input_ids"]
 
 
 def _chat_with_evidence(*args, agent_recall, **kwargs):
@@ -382,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(400, {"error": str(exc)})
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=os.getenv("SFT_LOCAL",
                         str(HERE.parents[2] / "Mini-Me-Local" / "sft")))
@@ -398,7 +381,7 @@ def main():
     parser.add_argument("--hindsight", metavar="BANK", help="V4.0 本机 Hindsight 独立记忆库")
     parser.add_argument("--serial-models", action="store_true", help="记忆模型和 V8 分时使用显存")
     parser.add_argument("--memory-encoder", type=Path, help="本机 BGE 检索模型目录")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.hindsight and (not args.memory_dir or args.agent_model or args.graph or
                            args.rank_model or args.extract_model or args.rewrite_model):
         parser.error("Hindsight 要求单独的审核目录，不可混用其他记忆引擎")

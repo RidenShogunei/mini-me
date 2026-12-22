@@ -56,7 +56,7 @@ def verify_hits(hits, cases, cards):
 def run(root, out, arms, batch, changes=False):
     attempts = offline()
     import torch
-    from mini_me.demo.__main__ import prompt_ids
+    from mini_me.demo.prompts import prompt_ids
 
     if out.resolve().is_relative_to(Path(__file__).resolve().parents[2]):
         raise ValueError("output belongs outside the repository")

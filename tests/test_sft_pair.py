@@ -12,6 +12,7 @@ from mini_me.sft.context_probe import PROBLEMS, last_logits, probe_ids
 from mini_me.sft.heldout import (
     Case, cases, describe, distractors, normalized, overlap, summary, validation_metrics,
 )
+from mini_me.sft.results import read, store
 
 
 def fixture():
@@ -23,6 +24,15 @@ def fixture():
 
 
 class PairTests(unittest.TestCase):
+    def test_failed_result_serialization_preserves_previous_checkpoint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "probe.json"
+            store(path, {"结果": 1})
+            with self.assertRaises(ValueError):
+                store(path, {"结果": math.nan})
+            self.assertEqual(read(path), {"结果": 1})
+            self.assertFalse(path.with_suffix(".partial").exists())
+
     @unittest.skipUnless(os.getenv("MINIME_SFT_SMOKE"), "需要本地 Transformers")
     def test_greedy_generation_overrides_model_sampling_defaults(self):
         from types import SimpleNamespace

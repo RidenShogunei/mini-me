@@ -10,7 +10,7 @@ from .store import Evidence, Store
 
 
 def answer(engine, model, tok, question, *, scope, subject, day, key=None):
-    from mini_me.demo.__main__ import prompt_ids
+    from mini_me.demo.prompts import prompt_ids
     from mini_me.demo.repetition import chat_reply
 
     revision = engine.store.version()
