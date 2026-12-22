@@ -328,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, status, value, mime="application/json", *, chat_page=False):
         body = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
         self.send_response(status)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime if mime.startswith("image/") else mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -362,6 +362,7 @@ class Handler(BaseHTTPRequestHandler):
         assets = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
                   "/app.js": ("app.js", "text/javascript"), "/chat": ("chat.html", "text/html"),
                   "/chat-request.js": ("chat-request.js", "text/javascript"),
+                  "/mark.svg": ("mark.svg", "image/svg+xml"), "/ink-cat.webp": ("ink-cat.webp", "image/webp"),
                   "/chat.js": ("chat.js", "text/javascript"),
                   "/journal.js": ("journal.js", "text/javascript"),
                   "/capture.js": ("capture.js", "text/javascript"),

@@ -116,12 +116,18 @@ class HttpWorkbenchTests(unittest.TestCase):
         for path, mime in [("/workspace.js", "text/javascript"), ("/routes.js", "text/javascript"),
                            ("/workspace.css", "text/css"), ("/journal.js", "text/javascript"),
                            ("/journal.css", "text/css"), ("/capture.js", "text/javascript"),
-                           ("/chat-request.js", "text/javascript")]:
+                           ("/chat-request.js", "text/javascript"), ("/ink-cat.webp", "image/webp"),
+                           ("/mark.svg", "image/svg+xml")]:
             with patch.object(demo, "HERE", self.here):
                 self.assertEqual(self._get(server, path)[0], 404)
             status, headers, body = self._get(server, path)
             self.assertEqual(status, 200)
-            self.assertEqual(headers["Content-Type"], mime + "; charset=utf-8")
+            content_type = headers["Content-Type"]
+            self.assertEqual(content_type.split(";")[0], mime)
+            if mime.startswith("image/"):
+                self.assertNotIn("charset", content_type)
+            else:
+                self.assertIn("charset=utf-8", content_type)
             self.assertTrue(body)
             self.assertNotIn("frame-src", headers["Content-Security-Policy"])
 

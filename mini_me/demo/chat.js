@@ -29,7 +29,10 @@ const memoryFields = ["memory-privacy", "share-once", "memory-event", "memory-da
 function setMemoryBusy(disabled) {
   for (const item of byId("hs").querySelectorAll("button,input,select,textarea")) item.disabled = disabled;
   memoryBusy = disabled;
-  if (hs) journal.sync();
+  if (hs) {
+    journal.sync();
+    byId("hs-sources").disabled = disabled || !byId("hs-sources").value;
+  }
   for (const id of memoryFields) byId(id).disabled = disabled;
   for (const button of byId("memory-list").querySelectorAll("button")) button.disabled = disabled;
   for (const box of byId("pending-list").querySelectorAll("input")) box.disabled = disabled;
@@ -96,18 +99,21 @@ function showFacts(facts) {
 function listStories(docs) {
   const stories = byId("stories");
   stories.replaceChildren();
-  if (!docs.length) stories.textContent = "第一段故事生成后，会出现在这里。";
+  if (!docs.length) stories.textContent = "还没有故事。写下第一段经历，生成的手记就会出现在这里。";
+  const names = workspace.storyNames(docs);
   const options = docs.map((doc, i) => {
-    const name = doc.at ? new Date(doc.at).toLocaleString("zh-CN", {
-      month: "long", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "导入记录 · " + doc.id.slice(0, 8);
+    const name = names[i];
     const detail = doc.count ? doc.count + " 条可用于对话" : "待确认";
     if (i < 3) {
       const row = document.createElement("button");
       row.type = "button";
       row.className = "line";
       const state = document.createElement("small");
-      state.textContent = (doc.candidate ? "训练候选 · " : "") + detail + "  →";
-      row.append(name, state);
+      state.textContent = (doc.candidate ? "训练候选 · " : "") + detail;
+      if (doc.count) state.className = "approved";
+      const date = document.createElement("span");
+      date.textContent = name;
+      row.append(date, state);
       row.onclick = () => {
         byId("hs-sources").value = doc.id;
         location.hash = "review";
@@ -117,6 +123,7 @@ function listStories(docs) {
     }
     return new Option(name + " · " + detail, doc.id);
   });
+  if (!options.length) options.push(new Option("还没有手记", ""));
   byId("hs-sources").replaceChildren(...options);
 }
 
@@ -140,7 +147,7 @@ async function hsRun(action) {
   setMemoryBusy(true);
   byId("hs-results").replaceChildren();
   note.classList.remove("issue");
-  if (action === "retain") byId("hs-retain").textContent = "正在生成…";
+  if (action === "retain") byId("hs-retain").querySelector("span").textContent = "正在生成…";
   note.textContent = action === "retain" ? "Hindsight 正在提取长文本，完成前请勿重复提交…" : "正在处理…";
   try {
     if (action === "query") {
@@ -181,7 +188,7 @@ async function hsRun(action) {
     if (action !== "query") applyHsView(null);
     note.textContent = error.message.includes("刷新") ? error.message : error.message + "。请先刷新来源。";
   } finally {
-    if (action === "retain") byId("hs-retain").textContent = "生成记忆";
+    if (action === "retain") byId("hs-retain").querySelector("span").textContent = "生成记忆";
     setMemoryBusy(false);
     workspace.syncSource();
   }
@@ -652,8 +659,7 @@ message.onkeydown = (event) => {
       const activeMode = () => memoryUse.checked ? "memory" : "chat";
       memoryUse.onchange = () => { thinking.checked = modes[activeMode()]; };
       thinking.onchange = () => { modes[activeMode()] = thinking.checked; };
-      byId("hs-model").textContent = "记忆库 " + hs.bank + " · 提取 " + hs.retain +
-        " · 检索在本机完成，回答由 Mini-Me V8 生成";
+      byId("hs-model").textContent = hs.retain;
     }
     routeId = status.route_id || "";
     byId("share-option").hidden = !status.destination || !!hs;

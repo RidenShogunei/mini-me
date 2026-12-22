@@ -1,14 +1,14 @@
 /* Hindsight 1.3.3. Scope these rules to the embedded layout. Keep dialogs,
    in-page tabs, filters, editor actions and the native dark theme intact. */
 :root:not(.dark) {
-  --primary: #1e5848;
-  --primary-gradient: linear-gradient(135deg, #1e5848, #23795c);
-  --ring: #34775e;
-  --background: #fafbf9;
-  --foreground: #21352e;
-  --muted: #edf2ed;
-  --muted-foreground: #53665e;
-  --border: #dfe6e1;
+  --primary: #b84924;
+  --primary-gradient: linear-gradient(#b84924, #b84924);
+  --ring: #b84924;
+  --background: #fbfaf6;
+  --foreground: #2c2925;
+  --muted: #f3f0e9;
+  --muted-foreground: #726b62;
+  --border: #e6e1d8;
 }
 body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
 .h-dvh > div > aside:has(nav a[href*="view="]),

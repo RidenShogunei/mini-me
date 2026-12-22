@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
+    <link rel="icon" href="/mark.svg" type="image/svg+xml">
     <title>Mini-Me · 直接聊天</title>
     <link rel="stylesheet" href="/app.css">
     <link rel="stylesheet" href="/workspace.css">
@@ -15,17 +16,19 @@
   </head>
   <body>
     <header>
-      <div class="brand"><i aria-hidden="true">m</i> Mini-Me</div>
+      <div class="brand"><img src="/mark.svg" alt="" width="38" height="36"> Mini-Me</div>
       <a href="/">查看评测对照 ↗</a>
     </header>
     <aside id="rail" hidden>
-      <a class="brand" href="#record"><i aria-hidden="true">m</i> Mini-Me</a>
+      <a class="brand" href="#record"><img src="/mark.svg" alt="" width="38" height="36"> Mini-Me</a>
       <nav aria-label="工作台">
-        <a href="#record" data-icon="mic">每日记录</a>
-        <a href="#review" data-icon="book">故事手记</a>
-        <a href="#chat" data-icon="chat">和我对话</a>
-        <a href="#facts" data-icon="layers">我的记忆</a>
-        <details>
+        <div class="primary">
+          <a href="#record" data-icon="pen">每日记录</a>
+          <a href="#review" data-icon="book">故事手记</a>
+          <a href="#chat" data-icon="chat">和我对话</a>
+          <a href="#facts" data-icon="layers">我的记忆</a>
+        </div>
+        <details open>
           <summary>探索与管理</summary>
           <a href="#overview" data-icon="grid">记忆库概览</a>
           <a href="#graph" data-icon="graph">关系图谱</a>
@@ -42,8 +45,9 @@
         <a href="/" target="_blank" rel="noopener" data-icon="arrow">评测对照</a>
       </div>
     </aside>
+    <button type="button" id="shade" aria-label="收起导航" hidden></button>
     <div id="bar" hidden>
-      <button id="menu" aria-label="切换导航" data-icon="menu" type="button"></button>
+      <button id="menu" aria-label="切换导航" aria-controls="rail" title="切换导航" data-icon="menu" type="button"></button>
       <strong id="page-title"></strong>
       <div id="browse" hidden>
         <select id="bank" aria-label="切换浏览库"></select>
@@ -51,147 +55,112 @@
         <button id="reload" aria-label="重新载入" title="重新载入" data-icon="reload"></button>
         <a id="native" target="_blank" rel="noopener noreferrer" title="独立打开 Hindsight" aria-label="独立打开 Hindsight" data-icon="arrow"></a>
       </div>
-      <span id="personal"></span>
+      <span id="personal" data-icon="banks"><span id="bank-name"></span></span>
+      <button type="button" id="focus" data-icon="focus" aria-label="专注书写" aria-pressed="false" title="专注书写" hidden></button>
     </div>
     <main class="chat">
       <div class="mast"><h1>直接聊天</h1><span class="local">本地推理</span></div>
       <section class="panel">
         <div id="options">
-        <label for="model">和哪个模型聊</label>
-        <select id="model">
-          <option value="v8" selected>Mini-Me V8 · Qwen3.5-4B</option>
-          <option value="base">Qwen3-4B · 原始基座</option>
-          <option value="v6">Mini-Me V6 · 多轮微调</option>
-          <option value="v7">Mini-Me V7 · 混合微调</option>
-          <option value="v5">Mini-Me V5 · 单轮微调</option>
-        </select>
-        <div class="chat-settings" role="group" aria-label="本轮推理设置">
-          <label id="thinking-option">
-            <input type="checkbox" role="switch" id="thinking" checked>
-            Thinking
-          </label>
-          <label>
-            <input type="checkbox" role="switch" id="protection" checked>
-            复读保护
-          </label>
-          <label id="share-option" hidden>
-            <input type="checkbox" id="share-once">
-            允许本轮问题和可分享卡片发送至 <span id="rank-host"></span>
-          </label>
-          <label id="memory-option" hidden>
-            <input type="checkbox" role="switch" id="memory-use">
-            查本人记忆
-          </label>
-        </div>
-        <div id="model-info" hidden>
-          <h2>记忆模型</h2>
-          <p id="hs-model"></p>
-          <p>聊天模型和推理开关在本页生效。记忆提取模型在本机 settings.local.json 中配置。对话检索在本机完成。</p>
-          <a href="#chat">返回对话 →</a>
-        </div>
+          <h1 id="options-title" hidden>对话偏好</h1>
+          <label for="model">对话模型</label>
+          <select id="model">
+            <option value="v8" selected>Mini-Me V8 · Qwen3.5-4B</option>
+            <option value="base">Qwen3-4B · 原始基座</option>
+            <option value="v6">Mini-Me V6 · 多轮微调</option>
+            <option value="v7">Mini-Me V7 · 混合微调</option>
+            <option value="v5">Mini-Me V5 · 单轮微调</option>
+          </select>
+          <div class="chat-settings" role="group" aria-label="本轮推理设置">
+            <label id="thinking-option">
+              <input type="checkbox" role="switch" id="thinking" checked>
+              Thinking
+            </label>
+            <label>
+              <input type="checkbox" role="switch" id="protection" checked>
+              复读保护
+            </label>
+            <label id="share-option" hidden>
+              <input type="checkbox" id="share-once">
+              允许本轮问题和可分享卡片发送至 <span id="rank-host"></span>
+            </label>
+            <label id="memory-option" hidden>
+              <input type="checkbox" role="switch" id="memory-use">
+              查本人记忆
+            </label>
+          </div>
+          <div id="model-info" hidden>
+            <h2>记忆提取</h2>
+            <p id="hs-model"></p>
+            <p>仅在确认生成记忆后，原文才会发送给提取模型。可在本机 settings.local.json 中更改配置。V8 的对话和记忆检索在本机完成。</p>
+            <a href="#chat">返回对话 →</a>
+          </div>
         </div>
         <section id="hs" hidden>
           <div id="record">
-            <div class="paper">
-              <div class="scene">
-                <svg class="land" viewBox="0 0 820 272" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
-                  <defs>
-                    <linearGradient id="water" x2="0" y2="1">
-                      <stop stop-color="#e3ebdc"/><stop offset="1" stop-color="#a1c4b5"/>
-                    </linearGradient>
-                    <linearGradient id="mist">
-                      <stop stop-color="#f3f4e9"/><stop offset=".34" stop-color="#f3f4e9" stop-opacity=".96"/>
-                      <stop offset=".75" stop-color="#f3f4e9" stop-opacity="0"/>
-                    </linearGradient>
-                    <path id="pine" d="M0 0l-6 17 3-1-7 14 5-2-9 16 12-3v8h4v-8l12 3-9-16 5 2-7-14 3 1z"/>
-                  </defs>
-                  <rect width="820" height="272" fill="#eef1e3"/>
-                  <circle cx="617" cy="92" r="44" fill="#f2b37c"/>
-                  <path fill="#ccd9c9" d="M180 178Q323 150 419 110T516 99L590 135Q696 85 752 89L820 65V210H180Z"/>
-                  <path fill="#a1bdae" d="M320 186Q398 129 480 143T596 154Q675 130 734 94T820 88V210H320Z"/>
-                  <path fill="#739d90" d="M0 189Q140 181 262 125T431 136Q493 156 535 157L682 191H0Z"/>
-                  <path fill="#518173" d="M514 186Q631 151 683 147T820 100V190Z"/>
-                  <path fill="url(#water)" d="M0 181H820V272H0Z"/>
-                  <path stroke="#faf5d8" stroke-width="2" d="M560 186h80m-58 6h72m-45 7h15m-61 11h75m-54 7h38m-165-17h59m136-8h34m-181 42h52"/>
-                  <g stroke="#284f46" stroke-width="2">
-                    <path d="M490 75q7 0 11 5 3-8 10-9m6-11q5 0 8 4 2-5 7-6m-3 28q4-1 8 3 2-5 7-6"/>
-                    <path fill="#355f50" d="M588 204q23 5 48 0l-7 6h-34z"/>
-                    <path d="M614 199l-10 12m14-6-2-5" stroke-width="3"/><circle cx="615" cy="195" r="2" fill="#284f46"/>
-                  </g>
-                  <g fill="#32695b">
-                    <path d="M680 216Q732 200 746 186L820 140V224Z"/>
-                    <use href="#pine" transform="translate(732 166) scale(.65)"/>
-                    <use href="#pine" transform="translate(750 138) scale(1.15)"/>
-                    <use href="#pine" transform="translate(769 149) scale(.8)"/>
-                    <use href="#pine" transform="translate(799 89) scale(2)"/>
-                  </g>
-                  <path fill="#234e44" d="M530 272Q701 247 734 229L820 198V272Z"/>
-                  <g fill="#234e44">
-                    <use href="#pine" transform="translate(711 207) scale(.65)"/>
-                    <use href="#pine" transform="translate(744 172) scale(1.3)"/>
-                    <use href="#pine" transform="translate(786 124) scale(2.1)"/>
-                    <use href="#pine" transform="translate(815 131) scale(2.1)"/>
-                  </g>
-                  <rect width="820" height="272" fill="url(#mist)"/>
-                </svg>
+            <div class="scene">
+              <div>
                 <time id="today"></time>
-                <h1>今天想记住什么？</h1>
-                <div class="recorder">
-                  <button type="button" id="dictate" data-icon="mic"><span>开始录音</span></button>
-                  <time id="duration">00:00</time>
-                  <canvas id="level" width="104" height="38" aria-hidden="true"></canvas>
-                </div>
-                <div id="voice-status" role="status">本机实时转写，音频不上传</div>
+                <h1>今天想<span>记住</span>什么？</h1>
+              </div>
+              <img src="/ink-cat.webp" alt="" width="1152" height="384" fetchpriority="high">
+            </div>
+            <div class="paper">
+              <div class="recorder">
+                <button type="button" id="dictate" data-icon="mic"><span>开始录音</span></button>
+                <time id="duration">00:00</time>
+                <canvas id="level" width="640" height="80" aria-hidden="true"></canvas>
+                <div id="voice-status" role="status">本机转写，音频不上传</div>
               </div>
               <div class="writing">
-                <div class="line">
-                  <label for="hs-text" data-icon="pen">我的原话</label>
-                  <small id="length"></small>
-                </div>
-                <textarea id="hs-text" rows="5" maxlength="100000" placeholder="说一段今天的故事，或者直接在这里写下来…"></textarea>
+                <textarea id="hs-text" aria-label="我的原话" rows="5" maxlength="100000" placeholder="写下此刻的想法，或录一段今天的故事…"></textarea>
                 <details id="clips" hidden>
                   <summary>回听录音 · 仅在本页临时保留</summary>
                   <div id="playback"></div>
                 </details>
                 <div class="line actions">
-                  <button id="draft" type="button">保存本机草稿</button>
-                  <button id="hs-retain" type="button" class="run">生成记忆</button>
+                  <small id="length"></small>
+                  <button id="draft" type="button" data-icon="draft"><span>保存草稿</span></button>
+                  <button id="hs-retain" type="button" class="run" data-icon="spark"><span>生成记忆</span></button>
                 </div>
               </div>
             </div>
-            <div id="privacy">确认生成后，文字交给 <span id="extractor"></span> 整理并存入个人库。</div>
-            <div class="line recent"><h2>最近的故事</h2><a href="#review">全部手记 →</a></div>
+            <div id="privacy" data-icon="lock"><span>确认生成后，原文将发送给 <span id="extractor"></span> 整理并存入个人库。</span></div>
+            <div class="line recent"><h2>最近的故事</h2><a href="#review" data-icon="right">全部手记</a></div>
             <div id="stories"></div>
           </div>
           <div id="review">
-          <h2>故事手记</h2>
-          <label for="hs-sources">选择记录</label>
-          <select id="hs-sources"></select>
-          <div class="memory-actions">
-            <button id="hs-refresh" type="button" class="sub">刷新来源</button>
-            <a id="review-source" hidden>查看原文 ↗</a>
-          </div>
-          <div id="story-result" hidden>
-          <div id="story-original" hidden>
-            <h3 data-icon="pen">我的原话</h3>
-            <blockquote id="original"></blockquote>
-          </div>
-          <h3 data-icon="spark">生成的记忆</h3>
-          <p>已存入个人库。勾选并保存后，Mini-Me 才会在对话中使用。</p>
-          <ul id="hs-facts"></ul>
-          <label id="candidate-option" hidden><input type="checkbox" id="candidate"> 将这篇完整原话加入训练候选，另行审核后才可训练</label>
-          <div id="candidate-status"></div>
-          <div class="memory-actions">
-            <button id="hs-approve" type="button" class="run">保存选择</button>
-            <button id="hs-revoke-all" type="button" class="sub" hidden>撤销全部授权</button>
-            <button id="hs-forget" type="button" class="sub">删除这份来源</button>
-          </div>
-          <div class="line"><a id="see-memory">去记忆库查看 →</a><a href="#record">再记一段 →</a></div>
-          </div>
-          <details><summary>试着找回一段记忆</summary>
-          <label for="hs-question">检索预览</label>
-          <input id="hs-question" maxlength="1500" autocomplete="off">
-          <button id="hs-query" type="button" class="sub">查已批准的记录</button></details>
+            <div class="section-title">
+              <h1>故事手记</h1>
+              <a href="#record" data-icon="pen">再记一段</a>
+            </div>
+            <div class="source-picker">
+              <select id="hs-sources" aria-label="选择记录"></select>
+              <button id="hs-refresh" title="刷新来源" type="button" class="sub" data-icon="reload">刷新来源</button>
+            </div>
+            <div id="story-result" hidden>
+              <div id="story-original" hidden>
+                <h3 data-icon="book">我的原话</h3>
+                <blockquote id="original"></blockquote>
+              </div>
+              <h3 data-icon="spark">生成的记忆</h3>
+              <p>已存入个人库。勾选并保存后，Mini-Me 才会在对话中使用。</p>
+              <ul id="hs-facts"></ul>
+              <label id="candidate-option" hidden><input type="checkbox" id="candidate"> 将这篇完整原话加入训练候选，另行审核后才可训练</label>
+              <div id="candidate-status"></div>
+              <div class="memory-actions">
+                <button id="hs-approve" type="button" class="run">保存选择</button>
+                <button id="hs-revoke-all" type="button" class="sub" hidden>撤销全部授权</button>
+                <button id="hs-forget" type="button" class="sub">删除这份来源</button>
+              </div>
+              <div class="line"><a id="see-memory" href="#facts">在记忆库查看 →</a><a id="review-source" hidden>查看原文 ↗</a></div>
+            </div>
+            <details class="search">
+              <summary>试着找回一段记忆</summary>
+              <label for="hs-question">检索预览</label>
+              <input id="hs-question" maxlength="1500" autocomplete="off">
+              <button id="hs-query" type="button" class="sub">查已批准的记录</button>
+            </details>
           </div>
           <p id="hs-note" role="status"></p>
           <ul id="hs-results"></ul>
@@ -248,9 +217,9 @@
         </details>
         <div id="conversation">
         <div id="welcome" hidden>
-          <div class="brand"><i aria-hidden="true">m</i></div>
+          <img src="/mark.svg" width="68" height="62" alt="">
           <h1>今天聊点什么？</h1>
-          <p>打开「查本人记忆」，V8 会在本机参考你审核过的经历。</p>
+          <p>选择 V8 并打开「查本人记忆」，就能聊聊你已确认的经历。</p>
           <a href="#record" data-icon="pen">记录经历</a>
           <a href="#graph" data-icon="graph">探索图谱</a>
         </div>
@@ -259,7 +228,7 @@
           <label for="message">你的消息</label>
           <textarea id="message" rows="3" aria-label="你的消息" placeholder="输入消息，或接着上一轮追问" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
           <button id="voice-message" hidden type="button" title="语音输入" aria-label="语音输入" data-icon="mic"></button>
-          <button class="run" id="send" disabled>发送 <b aria-hidden="true">↗</b></button>
+          <button class="run" id="send" disabled data-icon="send" title="发送 (Ctrl / ⌘ + Enter)">发送</button>
         </form>
         <div id="progress" role="status">正在连接本机服务…</div>
         <button class="sub" id="reset" type="button" disabled>重新开始对话</button>

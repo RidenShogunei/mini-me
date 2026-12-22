@@ -21,6 +21,20 @@ test("each native page has exactly one workbench link", () => {
   }
 });
 
+test("recent stories distinguish same-minute entries without showing ids or transcripts", () => {
+  const source = fs.readFileSync(path.join(demo, "workspace.js"), "utf8");
+  const names = vm.runInNewContext(source + "\nworkspace.storyNames", {
+    workbenchRoutes, matchMedia: () => ({matches: false}),
+  });
+  const earlier = {id: "private-id", at: "2026-12-21T10:12:02Z", original: "private-text"};
+  const later = {...earlier, at: "2026-12-21T10:12:43Z"};
+  const result = names([later, earlier, {id: "private-import"}, {}]);
+  assert.equal(new Set(result).size, 4);
+  assert.equal(result[1], names([earlier])[0]);
+  assert.doesNotMatch(result.join(" "), /private/);
+  assert.equal(names([]).length, 0);
+});
+
 test("the embed bridge only relays route identity and checks both window and origin", () => {
   const host = "http://127.0.0.1:8804";
   const messages = [];

@@ -8,7 +8,6 @@ const workspace = (() => {
     mic: "M8 6a4 4 0 1 1 8 0v6a4 4 0 0 1-8 0z M5 11v1a7 7 0 0 0 14 0v-1 M12 19v3 M9 22h6",
     chat: "M5 18a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-7l-6 4z M8 9h8 M8 13h5",
     pen: "M4 16 16 4l4 4L8 20l-5 1z M13 7l4 4 M13 20h8",
-    check: "M8 4H5v17h14V4h-3 M8 2h8v5H8z M8 13l3 3 5-5",
     layers: "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
     graph: "M15 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M8 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M22 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M10 8 6 15 M14 8l4 7 M8 18h8",
     file: "M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6 M9 16h6",
@@ -20,7 +19,12 @@ const workspace = (() => {
     banks: "M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6 M3 12a9 3 0 0 0 18 0",
     more: "M5 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M19 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2",
     info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v5 M12 7.5v.5",
-    menu: "M3 5h18 M3 12h18 M3 19h18",
+    menu: "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M9 3v18",
+    lock: "M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3",
+    draft: "M5 3h11l5 5v11q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M8 3v6h7V3 M8 21v-7h8v7",
+    right: "M9 5l7 7-7 7",
+    focus: "M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5",
+    send: "M12 20V4M5 11l7-7 7 7",
     arrow: "M6 18 18 6 M6 6h12v12",
     reload: "M20 5v6h-6 M20 11a8 8 0 1 0-2 7",
     tune: "M3 7h3m4 0h11M3 17h11m4 0h3 M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
@@ -32,6 +36,26 @@ const workspace = (() => {
     link.href = "#documents?" + new URLSearchParams({bank: hs.bank, document: source});
     link.textContent = "查看原文 →";
     return link;
+  }
+
+  // Sources arrive newest first. Number entries within the same minute without
+  // fetching transcripts or exposing internal document IDs on the home screen.
+  function storyNames(docs) {
+    const dates = new Intl.DateTimeFormat("zh-CN", {
+      month: "long", day: "numeric", hour: "2-digit", minute: "2-digit",
+    });
+    const counts = new Map();
+    const labels = docs.map(doc => {
+      const date = doc.at && new Date(doc.at);
+      const name = date && Number.isFinite(date.getTime()) ? dates.format(date) : "导入记录";
+      counts.set(name, (counts.get(name) || 0) + 1);
+      return name;
+    });
+    return labels.map(name => {
+      const count = counts.get(name);
+      counts.set(name, count - 1);
+      return count === 1 ? name : name + " · 第 " + count + " 篇";
+    });
   }
 
   function syncSource() {
@@ -180,6 +204,32 @@ const workspace = (() => {
     }
   }
 
+  const narrow = matchMedia("(max-width: 820px)");
+
+  function syncMenu() {
+    const open = document.body.classList.contains("nav-open");
+    byId("shade").hidden = !open;
+    byId("menu").setAttribute("aria-expanded", narrow.matches ? open :
+      !document.body.classList.contains("nav-closed"));
+  }
+
+  function closeMenu() {
+    document.body.classList.remove("nav-open");
+    syncMenu();
+  }
+
+  function focusMode(on) {
+    document.body.classList.toggle("focused", on);
+    const button = byId("focus");
+    button.setAttribute("aria-pressed", on);
+    button.title = on ? "退出专注书写 (Esc)" : "专注书写";
+    button.setAttribute("aria-label", button.title);
+    if (on) {
+      closeMenu();
+      byId("hs-text").focus();
+    }
+  }
+
   function route() {
     ++navigation;
     clearTimeout(fallbackTimer);
@@ -187,7 +237,10 @@ const workspace = (() => {
     markPage(target);
     journal.leave(page);
     const browsing = Object.hasOwn(views, page);
-    document.body.classList.remove("nav-open");
+    closeMenu();
+    if (page !== "record") focusMode(false);
+    byId("focus").hidden = page !== "record";
+    byId("options-title").hidden = page !== "settings";
     byId("personal").hidden = browsing;
     byId("browse").hidden = byId("explorer").hidden = !browsing;
     document.querySelector(".chat > .panel").hidden = browsing;
@@ -208,7 +261,7 @@ const workspace = (() => {
     bank = hs.bank;
     document.body.classList.add("workbench");
     byId("rail").hidden = byId("bar").hidden = byId("welcome").hidden = false;
-    byId("personal").textContent = hs.bank === "mini-me-personal" ? "个人记忆库" : hs.bank;
+    byId("bank-name").textContent = hs.bank === "mini-me-personal" ? "个人记忆库" : hs.bank;
     journal.start();
     byId("extractor").textContent = hs.retain;
     for (const node of document.querySelectorAll("[data-icon]")) {
@@ -220,10 +273,25 @@ const workspace = (() => {
       svg.append(path);
       node.prepend(svg);
     }
-    byId("menu").onclick = () => document.body.classList.toggle(
-      matchMedia("(max-width: 820px)").matches ? "nav-open" : "nav-closed");
+    byId("focus").onclick = () => focusMode(!document.body.classList.contains("focused"));
+    byId("menu").onclick = () => {
+      document.body.classList.toggle(narrow.matches ? "nav-open" : "nav-closed");
+      syncMenu();
+    };
+    byId("shade").onclick = closeMenu;
+    narrow.addEventListener("change", closeMenu);
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      if (document.body.classList.contains("nav-open")) {
+        closeMenu();
+        byId("menu").focus();
+      } else if (document.body.classList.contains("focused")) {
+        focusMode(false);
+        byId("focus").focus();
+      }
+    });
     byId("rail").onclick = event => {
-      if (event.target.closest("a")) document.body.classList.remove("nav-open");
+      if (event.target.closest("a")) closeMenu();
     };
     byId("bank").onchange = event => go(event.target.value);
     byId("reload").onclick = route;
@@ -237,5 +305,5 @@ const workspace = (() => {
     window.addEventListener("hashchange", route);
     route();
   }
-  return {start, syncSource, evidence, sourceLink};
+  return {start, syncSource, evidence, sourceLink, storyNames};
 })();

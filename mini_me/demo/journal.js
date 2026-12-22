@@ -21,7 +21,8 @@ const journal = (() => {
     voice.setAttribute("aria-label", voice.title);
     byId("hs-retain").disabled = locked || !text.value.trim() || text.value.length > text.maxLength;
     byId("draft").disabled = locked || saved === text.value;
-    byId("draft").textContent = text.value || !saved ? "保存本机草稿" : "删除本机草稿";
+    byId("draft").querySelector("span").textContent = !text.value && saved ? "删除草稿" :
+      saved && saved === text.value ? "已存本机" : "保存草稿";
     byId("length").textContent = text.value.length.toLocaleString() + " / 100,000";
     button.disabled = memoryBusy || (!!active && (active.chat || !active.node || active.stopping));
     button.querySelector("span").textContent = active && !active.chat ? (active.stopping ? "收尾中" :
@@ -29,14 +30,25 @@ const journal = (() => {
     button.classList.toggle("live", !!active?.node && !active.chat);
   }
 
-  function meter(level = 0) {
+  const peaks = [4, 8, 12, 8, 3, 6, 15, 23, 16, 9, 12, 7, 3, 5, 9, 14, 6, 3, 5, 9];
+  const levels = Array(64).fill(0);
+
+  function meter(level) {
     const ctx = byId("level").getContext("2d");
-    ctx.clearRect(0, 0, 104, 38);
-    ctx.fillStyle = level ? "#bc5642" : "#659182";
-    for (let i = 0; i < 17; i++) {
-      const height = 4 + (level ? Math.min(33, level * 80) : 15) * Math.sin(i * 1.2 + level * 6) ** 2;
-      ctx.fillRect(i * 6, (38 - height) / 2, 3, height);
-    }
+    const {width, height} = ctx.canvas;
+    const live = level !== undefined;
+    if (live) {
+      levels.shift();
+      levels.push(Math.min(35, Math.sqrt(level) * 54));
+    } else levels.fill(0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = live ? "#bd4b26" : "#8b8074";
+    levels.forEach((value, i) => {
+      const half = 2 + (live ? value : peaks[i % peaks.length] * Math.sin(Math.PI * i / levels.length));
+      ctx.beginPath();
+      ctx.roundRect(i * 10 + 3, height / 2 - half, 4, half * 2, 2);
+      ctx.fill();
+    });
   }
 
   function preview(run) {
@@ -169,8 +181,9 @@ const journal = (() => {
       saved = text.value = localStorage.getItem(draftKey) || "";
       if (saved) status("已恢复本机草稿，可以继续讲。");
     } catch { status("浏览器无法访问本机草稿"); }
-    byId("today").textContent = new Date().toLocaleDateString("zh-CN",
-      {year: "numeric", month: "long", day: "numeric", weekday: "long"});
+    const today = new Date();
+    byId("today").textContent = today.toLocaleDateString("zh-CN",
+      {year: "numeric", month: "long", day: "numeric"}) + "  ·  " + today.toLocaleDateString("zh-CN", {weekday: "long"});
     byId("see-memory").href = "#facts?bank=" + encodeURIComponent(hs.bank);
     byId("draft").onclick = save;
     button.onclick = () => record(false);
