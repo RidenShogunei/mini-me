@@ -29,4 +29,16 @@ function buildGenerateBody(entries, turn, opts) {
   return body;
 }
 
-if (typeof module !== "undefined") module.exports = {buildGenerateBody};
+// Only the displayed review carries authority to write. Chat revisions can be newer.
+function buildHsWritePayload(action, view, source, options = {}) {
+  if (!source || source !== view?.source || !Number.isInteger(view.revision))
+    throw Error("来源已变化，请刷新后重新确认");
+  const revision = view.revision;
+  if (action === "forget") return {source, revision};
+  if (action === "revoke-all") return {source, revision, approved: {}, candidate: false};
+  if (action !== "approve" || view.unavailable || !options.approved)
+    throw Error("请先重新加载记忆");
+  return {source, revision, approved: options.approved, candidate: options.candidate === true};
+}
+
+if (typeof module !== "undefined") module.exports = {buildGenerateBody, buildHsWritePayload};

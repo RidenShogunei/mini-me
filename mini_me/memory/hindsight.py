@@ -7,8 +7,10 @@ import json
 import os
 import re
 import uuid
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
 
 from .provider import endpoint, request
@@ -120,102 +122,145 @@ class HindsightWorkspace:
     def version(self):
         return self.state["revision"]
 
-    def _save(self):
-        self.state["revision"] += 1
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state), encoding="utf8")
-        tmp.replace(self.path)
+    def _save(self, source, approved, journal=None):
+        """Publish a new snapshot only after replacing the owner's approval file."""
+        sources = self.state["sources"].copy()
+        entries = self.state.get("journal", {}).copy()
+        if approved is None:
+            sources.pop(source)
+        else:
+            sources[source] = approved.copy()
+        if journal is None:
+            entries.pop(source, None)
+        else:
+            entries[source] = journal.copy()
+        snapshot = dict(self.state, revision=self.version() + 1, sources=sources, journal=entries)
+        tmp = None
+        try:
+            with NamedTemporaryFile("w", encoding="utf8", dir=self.path.parent,
+                                    prefix=self.path.name + ".", delete=False) as file:
+                tmp = Path(file.name)
+                json.dump(snapshot, file)
+                file.flush()
+                os.fsync(file.fileno())
+            tmp.replace(self.path)
+        except OSError as exc:
+            if tmp is not None:
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
+            raise ValueError("本机审核文件写入失败，请检查目录权限和磁盘空间后刷新") from exc
+        self.state = snapshot
 
-    def _sources(self):
-        return self.state["sources"]
+    def _check_revision(self, payload):
+        # Engine.memory_request holds the workbench lock through validation and save.
+        revision = payload.get("revision")
+        if type(revision) is not int or revision != self.version():
+            raise ValueError("审核记录已变化，请刷新来源后重新确认")
 
     def _approved(self, row):
-        doc = self._sources().get(row.get("document_id"), {})
+        doc = self.state["sources"].get(row.get("document_id"), {})
         return bool(row.get("text")) and doc.get(row["id"]) == fingerprint(row)
 
     def recall(self, question):
-        rows = self.backend.recall(question) if any(self._sources().values()) else []
+        rows = self.backend.recall(question) if any(self.state["sources"].values()) else []
         chosen = [row for row in rows if self._approved(row) and relevant(row)][:3]
         self.trace = ["Hindsight 本机召回", "相关且已批准 " + str(len(chosen))]
         return Evidence(tuple(Card(row["id"], row["document_id"], "personal", "本人记录",
                                    row["text"]) for row in chosen))
 
-    def _retain(self, payload, journal):
+    def _retain(self, payload):
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 100000:
             raise ValueError("请输入 1 到 100000 个字符的转写内容")
         if payload.get("consent") is not True:
             raise ValueError("请先确认本次传输与保存")
         source = uuid.uuid4().hex
-        self._sources()[source] = {}
+        entry = None
         if payload.get("journal") is True:
-            journal[source] = dict(at=datetime.now().astimezone().isoformat(timespec="seconds"),
-                                   digest=fingerprint({"text": text}), candidate=False)
-        self._save()
+            entry = dict(at=datetime.now().astimezone().isoformat(timespec="seconds"),
+                         digest=fingerprint({"text": text}), candidate=False)
+        self._save(source, {}, entry)
         self.backend.retain(source, text)
-        return source, text
+        return self._inspect(source, text)
 
-    def _approve(self, source, payload, rows, original):
-        sources = self._sources()
-        journal = self.state["journal"]
+    def _approve(self, source, payload):
+        self._check_revision(payload)
         requested = payload.get("approved")
-        known = {x["id"]: fingerprint(x) for x in rows}
-        if (not isinstance(requested, dict)
-                or any(k not in known or known[k] != v for k, v in requested.items())):
-            raise ValueError("记忆内容已变化，请重新审核")
-        candidate = payload.get("candidate") is True
-        if candidate and (source not in journal or not requested or
-                          not original or fingerprint({"text": original}) != journal[source]["digest"]):
+        candidate = payload.get("candidate", False)
+        entry = self.state.get("journal", {}).get(source)
+        current = self.state["sources"][source]
+        if not isinstance(requested, dict) or type(candidate) is not bool:
+            raise ValueError("无效的授权选择")
+        if candidate and (not entry or not requested):
             raise ValueError("请确认至少一条记忆并核对原文是否有变更")
-        if source in journal:
-            journal[source]["candidate"] = candidate
-        sources[source] = requested.copy()
-        self._save()
 
-    def _original(self, source):
+        # Matching a saved id alone is insufficient: a different digest is a new grant.
+        adds_fact = any(k not in current or current[k] != v for k, v in requested.items())
+        if adds_fact or (candidate and not entry.get("candidate")):
+            rows = self.backend.facts(source)
+            known = {x["id"]: fingerprint(x) for x in rows if x.get("document_id") == source}
+            if any(k not in known or known[k] != v for k, v in requested.items()):
+                raise ValueError("记忆内容已变化，请重新审核")
+            if candidate:
+                original = self.backend.original(source)
+                if not original or fingerprint({"text": original}) != entry["digest"]:
+                    raise ValueError("原文已变更，请重新审核")
+        if entry:
+            entry = dict(entry, candidate=candidate)
+        self._save(source, requested, entry)
+        return self._summary(source)
+
+    def _summary(self, source):
+        entry = self.state.get("journal", {}).get(source)
+        return dict(source=source, revision=self.version(), journal=entry.copy() if entry else None,
+                    count=len(self.state["sources"][source]))
+
+    def _inspect(self, source, text=None):
+        summary = self._summary(source)
         try:
-            return self.backend.original(source)
+            rows = self.backend.facts(source)
         except ValueError:
-            # A missing document must not block revocation.
-            return None
+            # Even a freshly opened page must be able to withdraw all local grants.
+            return dict(summary, facts=[], original=None, unavailable=True)
+        original = None
+        if summary["journal"]:
+            if text is not None:
+                original = text
+            else:
+                with suppress(ValueError):
+                    original = self.backend.original(source)
+        return dict(summary, original=original,
+                    facts=[dict(id=x["id"], text=x["text"], digest=fingerprint(x),
+                                approved=self._approved(x)) for x in rows])
 
     def request(self, payload):
         action = payload.get("action")
-        sources = self._sources()
-        journal = self.state.setdefault("journal", {})
+        sources = self.state["sources"]
         if action == "banks":
             return dict(banks=self.backend.banks())
         if action == "sources":
+            journal = self.state.get("journal", {})
             return dict(sources=[dict(id=k, count=len(v), **journal.get(k, {})) for k, v in reversed(sources.items())])
         if action == "retain":
-            source, text = self._retain(payload, journal)
-        elif action == "query":
+            return self._retain(payload)
+        if action == "query":
             q = payload.get("question")
             if not isinstance(q, str) or not q.strip() or len(q) > 1500:
                 raise ValueError("检索问题无效")
             ev = self.recall(q)
             return dict(cards=[dict(id=c.id, source=c.source, text=c.value) for c in ev.cards],
                         trace=self.trace)
-        else:
-            source = payload.get("source")
-            if not isinstance(source, str) or source not in sources:
-                raise ValueError("无效的来源")
-            if action == "forget":
-                sources[source] = {}
-                journal.pop(source, None)
-                self._save()
-                self.backend.delete(source)
-                del sources[source]
-                self._save()
-                return dict(deleted=True)
-            if action not in ("inspect", "approve"):
-                raise ValueError("无效的来源操作")
-        rows = self.backend.facts(source)
-        original = None
-        if source in journal:
-            original = text if action == "retain" else self._original(source)
+        source = payload.get("source")
+        if not isinstance(source, str) or source not in sources:
+            raise ValueError("无效的来源")
+        if action == "inspect":
+            return self._inspect(source)
         if action == "approve":
-            self._approve(source, payload, rows, original)
-        return dict(source=source, journal=journal.get(source), original=original,
-                    facts=[dict(id=x["id"], text=x["text"], digest=fingerprint(x),
-                                approved=self._approved(x)) for x in rows])
+            return self._approve(source, payload)
+        if action == "forget":
+            self._check_revision(payload)
+            self._save(source, {})
+            self.backend.delete(source)
+            self._save(source, None)
+            return dict(deleted=True)
+        raise ValueError("无效的来源操作")

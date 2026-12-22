@@ -22,6 +22,7 @@ let memoryReplaceId = "";
 let editingCard = null;
 let memoryBusy = false;
 let pendingClaims = [];
+let hsView = null;
 
 const memoryFields = ["memory-privacy", "share-once", "memory-event", "memory-date", "extract", "report", "memory-key", "memory-value", "memory-save", "memory-cancel", "memory-question", "memory-query", "memory-use", "organize", "pending-refresh", "pending-approve", "pending-reject"];
 
@@ -39,6 +40,31 @@ function hsAction(action, data = {}) {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({...data, action, route_id: routeId}),
   });
+}
+
+function applyHsView(result) {
+  hsView = result || null;
+  showFacts(result?.facts || []);
+  byId("story-result").hidden = !result;
+  byId("story-original").hidden = !result?.original;
+  byId("original").textContent = result?.original || "";
+  byId("candidate-option").hidden = !result?.journal || !!result.unavailable;
+  byId("candidate").checked = !!result?.journal?.candidate;
+  byId("candidate-status").textContent = result?.journal?.candidate ? "训练候选 · 待独立审核" : "";
+  byId("hs-approve").hidden = !result || !!result.unavailable;
+  byId("hs-revoke-all").hidden = !result?.unavailable || !result.count;
+}
+
+async function saveHsChoices(action, source) {
+  const approved = Object.fromEntries([...byId("hs-facts").querySelectorAll("input:checked")]
+    .map(box => [box.value, box.dataset.digest]));
+  const payload = buildHsWritePayload(action, hsView, source, {
+    approved, candidate: byId("candidate").checked,
+  });
+  const result = await hsAction("approve", payload);
+  // Never require a second Hindsight call to finish a local withdrawal.
+  const facts = hsView.facts.map(f => ({...f, approved: payload.approved[f.id] === f.digest}));
+  return {...hsView, ...result, facts};
 }
 
 function showFacts(facts) {
@@ -105,9 +131,10 @@ async function hsRun(action) {
       hs.retain + " 提取，并保存在本机 Hindsight。确认继续？"))) return;
   if (action === "query" && !question) return;
   if (action === "forget" && (!source || !confirm("确认删除该来源全文和相关事实？此操作无法撤销。"))) return;
-  if (action === "approve" && !source) return;
+  if (action === "revoke-all" && (!hsView?.unavailable ||
+      !confirm("确认撤销这份来源的全部对话授权和训练候选资格？原文会保留。"))) return;
   if (action === "approve" && byId("candidate").checked && !byId("hs-facts").querySelector("input:checked")) {
-    note.textContent = "加入训练候选前，请先选中至少一条记忆。";
+    note.textContent = "训练候选至少需要一条已选记忆。如要撤销全部授权，请同时取消训练候选。";
     return;
   }
   setMemoryBusy(true);
@@ -130,40 +157,29 @@ async function hsRun(action) {
     if (action === "retain") {
       result = await hsAction("retain", {text, consent: true, journal: true});
       journal.submitted();
-    } else if (action === "approve") {
-      const approved = Object.fromEntries([...byId("hs-facts").querySelectorAll("input:checked")]
-        .map(box => [box.value, box.dataset.digest]));
-      result = await hsAction("approve", {source, approved, candidate: byId("candidate").checked});
+    } else if (action === "approve" || action === "revoke-all") {
+      result = await saveHsChoices(action, source);
       clearV8History();
     } else if (action === "forget") {
-      await hsAction("forget", {source});
+      await hsAction("forget", buildHsWritePayload("forget", hsView, source));
       clearV8History();
     }
-    showFacts([]);
     const docs = (await hsAction("sources")).sources;
     listStories(docs);
     const selected = result?.source || source;
     if (docs.some(d => d.id === selected)) sources.value = selected;
     if (!result && sources.value) result = await hsAction("inspect", {source: sources.value});
-    showFacts(result?.facts || []);
-    byId("story-result").hidden = !result;
-    byId("story-original").hidden = !result?.original;
-    byId("original").textContent = result?.original || "";
-    byId("candidate-option").hidden = !result?.journal;
-    byId("candidate").checked = !!result?.journal?.candidate;
-    byId("candidate-status").textContent = result?.journal?.candidate ? "训练候选 · 待独立审核" : "";
+    applyHsView(result);
     if (action === "retain" && !byId("record").hidden) location.hash = "review";
     note.textContent = !result ? "尚无记录，先讲一段故事吧。" :
-      !result.facts.length ? "没有提取到事实，请检查原文或刷新。" :
-      action === "approve" ? "已保存，" + result.facts.filter(f => f.approved).length + " 条可用于对话。" : "";
+      action === "revoke-all" ? "已撤销该来源的全部授权，原文仍保留。" :
+      action === "approve" ? "已保存，" + result.count + " 条可用于对话。" :
+      result.unavailable ? "暂时无法读取事实。已授权 " + result.count + " 条，可在本机撤销全部授权或刷新来源。" :
+      !result.facts.length ? "没有提取到事实，请检查原文或刷新。" : "";
   } catch (error) {
     note.classList.add("issue");
-    if (action !== "query") {
-      showFacts([]);
-      byId("story-result").hidden = true;
-      sources.replaceChildren();
-    }
-    note.textContent = error.message + "。请先刷新来源。";
+    if (action !== "query") applyHsView(null);
+    note.textContent = error.message.includes("刷新") ? error.message : error.message + "。请先刷新来源。";
   } finally {
     if (action === "retain") byId("hs-retain").textContent = "生成记忆";
     setMemoryBusy(false);
@@ -171,7 +187,7 @@ async function hsRun(action) {
   }
 }
 
-for (const action of ["retain", "approve", "forget", "query", "refresh"]) {
+for (const action of ["retain", "approve", "forget", "revoke-all", "query", "refresh"]) {
   byId("hs-" + action).onclick = () => hsRun(action);
 }
 byId("hs-sources").onchange = () => hsRun("inspect");

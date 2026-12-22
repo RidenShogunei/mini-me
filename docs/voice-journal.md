@@ -4,6 +4,8 @@
 
 点「生成记忆」并确认，配置的提取模型会收到全文，可能产生费用。Hindsight 持有原文和提取出的记忆。在「故事手记」核对后勾选并保存，只有通过审核的事实才可用于 V8 检索。可取消选择或删除来源。普通「和我对话」的麦克风只填写消息，手动发送，不自动写入记忆。
 
+Hindsight 暂时不可用时，已打开的手记仍可取消部分事实或单独取消训练候选并保存。要撤销全部授权，请同时取消所有事实和训练候选。若重新加载后无法读取事实，可点「撤销全部授权」并确认，原文仍保留。新增授权需等服务恢复并重新核对内容。
+
 ## 配置本机转写
 
 在运行工作台的 Python 环境安装 [requirements/voice.txt](../requirements/voice.txt)。从 [sherpa-onnx 模型发布页](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) 下载 `sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2`，解压到工作台 `--root` 的同级目录 `memory-v4`，保留压缩包内的模型目录及 tokens.txt、encoder.int8.onnx、decoder.onnx、joiner.int8.onnx。模型在首次点击时加载，用 CPU 推理。更换模型需核对 [speech.py](../mini_me/demo/speech.py) 中的文件名和解码器接口。缺少语音依赖时仍可输入文字。

@@ -11,7 +11,7 @@ const BASE = "http://127.0.0.1:9994";
 const {url, parse} = workbenchRoutes;
 const demo = path.join(__dirname, "../mini_me/demo");
 
-const {buildGenerateBody: build} = require("../mini_me/demo/chat-request.js");
+const {buildGenerateBody: build, buildHsWritePayload} = require("../mini_me/demo/chat-request.js");
 
 test("each native page has exactly one workbench link", () => {
   const html = fs.readFileSync(path.join(demo, "chat.html"), "utf8");
@@ -174,6 +174,26 @@ test("Hindsight preview query does not ask for external consent", () => {
   assert.match(source, /hsAction\("query", \{question\}\)/);
   const html = fs.readFileSync(path.join(demo, "chat.html"), "utf8");
   assert.doesNotMatch(html, /hs\.model/);
+});
+
+test("approval and deletion bind to the displayed source and revision", () => {
+  const view = {source: "src-1", revision: 2};
+  const selection = {approved: {f1: "dig"}, candidate: true};
+  assert.deepEqual(buildHsWritePayload("forget", view, "src-1"), view);
+  assert.deepEqual(buildHsWritePayload("approve", view, "src-1", selection), {...view, ...selection});
+  for (const action of ["approve", "forget", "revoke-all"]) {
+    assert.throws(() => buildHsWritePayload(action, view, "src-2", selection));
+    for (const revision of [null, undefined, true, 1.5])
+      assert.throws(() => buildHsWritePayload(action, {...view, revision}, "src-1", selection));
+  }
+});
+
+test("an unavailable source only supports explicit withdrawal, never approval", () => {
+  const view = {source: "src-1", revision: 0, unavailable: true};
+  const selection = {approved: {f1: "dig"}, candidate: true};
+  assert.throws(() => buildHsWritePayload("approve", view, "src-1", selection));
+  assert.deepEqual(buildHsWritePayload("revoke-all", view, "src-1", selection),
+    {source: "src-1", revision: 0, approved: {}, candidate: false});
 });
 
 test("parse rejects foreign origins, credentials and malformed paths", () => {

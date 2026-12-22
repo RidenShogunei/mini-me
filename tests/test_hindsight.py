@@ -33,8 +33,8 @@ class ApprovalTests(unittest.TestCase):
         return HindsightWorkspace(self.folder, "demo", backend=self.backend)
 
     def approve(self):
-        self.ask(dict(action="approve", source=self.source,
-                      approved={"1": self.doc["facts"][0]["digest"]}))
+        return self.ask(dict(action="approve", source=self.source, revision=self.doc["revision"],
+                             approved={"1": self.doc["facts"][0]["digest"]}))
 
     def test_long_text_intact_pending_hidden_and_durable(self):
         self.backend.retain.assert_called_once_with(self.source, transcript(20000))
@@ -55,11 +55,11 @@ class ApprovalTests(unittest.TestCase):
         key = doc["source"]
         approvals = {"1": doc["facts"][0]["digest"]}
         action = dict(action="approve", source=key, approved=approvals)
-        self.ask(action)
+        saved = self.ask(dict(action, revision=doc["revision"]))
         path = self.workspace.path
         self.assertFalse(load(journal=path).records)
         self.backend.original.return_value = text
-        self.ask(dict(action, candidate=True))
+        saved = self.ask(dict(action, candidate=True, revision=saved["revision"]))
         self.assertNotIn(text, json.loads(path.read_text())["journal"][key].values())
         with patch.object(Hindsight, "original", return_value=text):
             pool = load(journal=path)
@@ -67,10 +67,10 @@ class ApprovalTests(unittest.TestCase):
         with patch.object(Hindsight, "original", return_value="更新"):
             with self.assertRaises(ValueError):
                 load(journal=path)
-        self.ask(dict(action, candidate=False))
+        saved = self.ask(dict(action, candidate=False, revision=saved["revision"]))
         self.assertFalse(load(journal=path).records)
-        self.ask(dict(action, candidate=True))
-        self.ask(dict(action="forget", source=key))
+        saved = self.ask(dict(action, candidate=True, revision=saved["revision"]))
+        self.ask(dict(action="forget", source=key, revision=saved["revision"]))
         self.assertFalse(load(journal=path).records)
 
     def test_journal_build_keeps_real_words_and_separates_days(self):
@@ -86,7 +86,7 @@ class ApprovalTests(unittest.TestCase):
                 doc = self.ask(dict(action="retain", journal=True, text=text, consent=True))
             key = doc["source"]
             texts[key] = text
-            self.ask(dict(action="approve", source=key, candidate=True,
+            self.ask(dict(action="approve", source=key, candidate=True, revision=doc["revision"],
                           approved={"1": doc["facts"][0]["digest"]}))
         with patch.object(Hindsight, "original", side_effect=texts.__getitem__):
             pool = load(journal=self.workspace.path)
@@ -102,23 +102,93 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(actual, set(texts.values()))
 
     def test_wrong_source_and_stale_digest(self):
-        self.approve()
+        revision = self.approve()["revision"]
         self.rows[0]["document_id"] = "wrong"
         self.assertFalse(self.workspace.recall("怎么走").cards)
         with self.assertRaises(ValueError):
-            self.ask(dict(action="approve", source=self.source, approved={"1": "wrong"}))
+            self.ask(dict(action="approve", source=self.source, revision=revision, approved={"1": "wrong"}))
         with self.assertRaises(ValueError):
-            self.ask(dict(action="forget", source="unknown"))
+            self.ask(dict(action="forget", source="unknown", revision=revision))
 
     def test_forget_fails_closed_and_retries(self):
-        self.approve()
+        revision = self.approve()["revision"]
         self.backend.delete.side_effect = ValueError()
         with self.assertRaises(ValueError):
-            self.ask(dict(action="forget", source=self.source))
+            self.ask(dict(action="forget", source=self.source, revision=revision))
         self.assertFalse(self.open().recall("通勤").cards)
         self.backend.delete.side_effect = None
-        self.ask(dict(action="forget", source=self.source))
+        refreshed = self.ask(dict(action="inspect", source=self.source))
+        self.ask(dict(action="forget", source=self.source, revision=refreshed["revision"]))
         self.assertEqual(self.ask(dict(action="sources"))["sources"], [])
+
+    def _journal(self):
+        text = "合成日记，我骑车通勤。"
+        self.backend.original.return_value = text
+        doc = self.ask(dict(action="retain", text=text, consent=True, journal=True))
+        self.backend.recall.return_value = self.backend.facts(doc["source"])
+        return dict(action="approve", source=doc["source"], revision=doc["revision"],
+                    approved={f["id"]: f["digest"] for f in doc["facts"]}, candidate=True)
+
+    def test_approval_replace_failure_keeps_disk_and_live_state(self):
+        request = self._journal()
+        for change in (request, dict(request, approved={}, candidate=False)):
+            change["revision"] = self.workspace.version()
+            before = self.open().state
+            with patch.object(Path, "replace", side_effect=OSError("synthetic")):
+                with self.assertRaisesRegex(ValueError, "写入"):
+                    self.ask(change)
+            self.assertEqual(self.workspace.state, before)
+            self.assertEqual(self.open().state, before)
+            self.assertEqual(list(self.folder.iterdir()), [self.workspace.path])
+            self.ask(change)  # Failed writes did not consume the displayed revision.
+        self.assertFalse(self.open().recall("通勤").cards)
+
+    def test_retain_and_forget_write_failure_precedes_backend_mutation(self):
+        revision = self.approve()["revision"]
+        before = self.open().state
+        self.backend.reset_mock()
+        with patch.object(Path, "replace", side_effect=PermissionError()):
+            for action in (dict(action="retain", text="新记录", consent=True, journal=True),
+                           dict(action="forget", source=self.source, revision=revision)):
+                with self.assertRaisesRegex(ValueError, "写入"):
+                    self.ask(action)
+                self.assertEqual(self.workspace.state, before)
+                self.assertEqual(self.open().state, before)
+        self.backend.retain.assert_not_called()
+        self.backend.delete.assert_not_called()
+
+    def test_offline_reductions_only(self):
+        from mini_me.sft.sources import load
+        request = self._journal()
+        saved = self.ask(request)
+        self.backend.reset_mock()
+        self.backend.facts.side_effect = self.backend.original.side_effect = ValueError("offline")
+        partial = {"1": request["approved"]["1"]}
+        for approved, candidate in [(partial, True), (partial, False), ({}, False)]:
+            saved = self.ask(dict(request, approved=approved, candidate=candidate,
+                                  revision=saved["revision"]))
+            self.assertEqual(saved["count"], len(approved))
+            persisted = self.open().state
+            self.assertEqual(persisted["sources"][request["source"]], approved)
+            self.assertIs(persisted["journal"][request["source"]]["candidate"], candidate)
+            self.backend.facts.assert_not_called()
+            self.backend.original.assert_not_called()
+        self.assertFalse(self.open().recall("通勤").cards)
+        self.assertFalse(load(journal=self.workspace.path).records)
+        with self.assertRaises(ValueError):
+            self.ask(dict(request, revision=saved["revision"]))
+        self.assertEqual(self.open().state, persisted)
+
+    def test_revoke_from_offline_inspection(self):
+        request = self._journal()
+        self.ask(request)
+        self.backend.facts.side_effect = ValueError("offline")
+        doc = self.ask(dict(action="inspect", source=request["source"]))
+        self.assertTrue(doc["unavailable"])
+        self.assertEqual(doc["count"], 2)
+        self.assertEqual(doc["facts"], [])
+        self.ask(dict(request, approved={}, candidate=False, revision=doc["revision"]))
+        self.assertFalse(self.open().recall("通勤").cards)
 
     def test_consent_and_stale_tab(self):
         with self.assertRaises(ValueError):

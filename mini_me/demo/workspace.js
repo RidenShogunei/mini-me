@@ -38,7 +38,7 @@ const workspace = (() => {
     const source = byId("hs-sources").value;
     byId("review-source").hidden = !source;
     byId("review-source").href = sourceLink(source).href;
-    byId("hs-approve").hidden = byId("hs-forget").hidden = !source;
+    byId("hs-forget").hidden = !source;
   }
 
   function evidence(cards) {
