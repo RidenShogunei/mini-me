@@ -17,6 +17,7 @@ const toolLabels = {
 };
 const toolPath = (trace) => (trace || []).map(name => toolLabels[name] || name).join(" → ");
 let routeId = "";
+let memoryRevision = null;
 let memoryReplaceId = "";
 let editingCard = null;
 let memoryBusy = false;
@@ -102,8 +103,7 @@ async function hsRun(action) {
   const question = byId("hs-question").value.trim();
   if (action === "retain" && (!text || !confirm("将这份 " + text.length + " 字符的原文提交给 " +
       hs.retain + " 提取，并保存在本机 Hindsight。确认继续？"))) return;
-  if (action === "query" && (!question || !confirm("将问题和已批准候选发送给 " +
-      hs.judge + " 的 " + hs.model + " 选取证据？"))) return;
+  if (action === "query" && !question) return;
   if (action === "forget" && (!source || !confirm("确认删除该来源全文和相关事实？此操作无法撤销。"))) return;
   if (action === "approve" && !source) return;
   if (action === "approve" && byId("candidate").checked && !byId("hs-facts").querySelector("input:checked")) {
@@ -117,7 +117,7 @@ async function hsRun(action) {
   note.textContent = action === "retain" ? "Hindsight 正在提取长文本，完成前请勿重复提交…" : "正在处理…";
   try {
     if (action === "query") {
-      const result = await hsAction("query", {question, consent: true});
+      const result = await hsAction("query", {question});
       note.textContent = result.cards.length ? toolPath(result.trace) : "没有足够的已审核证据";
       for (const card of result.cards) {
         const li = document.createElement("li");
@@ -212,7 +212,10 @@ function syncV8Options() {
   const v8 = model.value === "v8";
   byId("thinking-option").hidden = !v8;
   byId("memory-option").hidden = !(memoryEnabled && v8);
-  if (!v8) memoryUse.checked = false;
+  if (!v8 && memoryUse.checked) {
+    memoryUse.checked = false;
+    if (hs) memoryUse.onchange?.();
+  }
 }
 
 model.onchange = () => {
@@ -534,23 +537,16 @@ byId("compose").onsubmit = async (event) => {
   const entries = chats[key];
   const turn = {role: "user", content: message.value.trim()};
   const useMemory = key === "v8" && memoryUse.checked;
-  const prior = entries.filter((entry) => !entry.memory);
-  const messages = (useMemory ? [turn] : [...prior.slice(-14), turn]).map(({role, content}) => ({role, content}));
-  const options = {thinking: key === "v8" && thinking.checked, protection: protection.checked};
-  if (useMemory) {
-    options.memory = true;
-    if (hs) {
-      if (!confirm("本轮向 " + hs.judge + " 的 " + hs.model +
-          " 发送提问、已批准的候选和 V8 原答，用于选择证据及语义核验。是否继续？")) return;
-      options.route_id = routeId;
-      options.share_memory = true;
-    }
-    if (byId("share-once").checked && !byId("share-option").hidden) {
-      options.route_id = routeId;
-      options.share_memory = confirm("确认仅本轮发送当前问题和可分享的属性、内容及编号至 " +
-        byId("rank-host").textContent + "？取消将仅在本机作答。");
-    }
+  let shareConfirmed = false;
+  if (useMemory && !hs && byId("share-once").checked && !byId("share-option").hidden) {
+    shareConfirmed = confirm("确认仅本轮发送当前问题和可分享的属性、内容及编号至 " +
+      byId("rank-host").textContent + "？取消将仅在本机作答。");
   }
+  const payload = buildGenerateBody(entries, turn, {
+    model: key, memoryUse: useMemory, hindsight: Boolean(hs), routeId, memoryRevision,
+    thinking: thinking.checked, protection: protection.checked,
+    shareConfirmed,
+  });
   byId("share-once").checked = false;
   busy = true;
   byId("send").disabled = model.disabled = message.disabled = thinking.disabled = protection.disabled = true;
@@ -561,7 +557,7 @@ byId("compose").onsubmit = async (event) => {
     const {id} = await request("/api/generate", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({models: [key], messages, mode: "chat", ...options}),
+      body: JSON.stringify(payload),
     });
     for (;;) {
       const job = await request("/api/job/" + id);
@@ -570,12 +566,12 @@ byId("compose").onsubmit = async (event) => {
       if (!job.running) {
         const answer = job.answers[key];
         if (!answer?.text.trim()) throw Error("模型返回了空消息，请重新发送。");
+        const localHs = useMemory && hs;
         const settings = [
-          useMemory ? "记忆 " + job.memory_count + " 条" : "",
-          toolPath(job.memory_trace),
+          useMemory && job.memory_count != null ? "记忆 " + job.memory_count + " 条" : "",
+          useMemory && !localHs && job.memory_trace?.length ? toolPath(job.memory_trace) : "",
+          localHs ? "本机检索与回答" : "",
           answer.generation_failed ? "生成未完成" : "",
-          answer.verdict === "supported" ? "语义通过，保留原话" : "",
-          answer.evidence_fallback && answer.review_reason ? answer.review_reason : "",
           answer.evidence_fallback ? "按原记录展示" : "",
           job.thinking ? "Thinking" : "直接回答",
           job.protection ? "复读保护开" : "复读保护关",
@@ -584,23 +580,27 @@ byId("compose").onsubmit = async (event) => {
         ].filter(Boolean).join(" · ");
         const stored = useMemory ? {...turn, memory: true} : turn;
         const reply = {role: "assistant", content: answer.text, settings};
-        if (hs && useMemory) reply.evidence = answer.evidence;
+        if (useMemory && answer.evidence?.length) reply.evidence = answer.evidence;
         if (useMemory) reply.memory = true;
         entries.push(stored, reply);
+        if (job.memory_revision != null) memoryRevision = job.memory_revision;
         message.value = "";
-        const kept = entries.filter((entry) => !entry.memory).length;
+        const turns = job.history_turns ?? (payload.messages.length - 1) / 2;
         progress.textContent = "已完成 · " + job.seconds + " 秒" +
           (useMemory && job.memory_count != null ? " · 记忆 " + job.memory_count + " 条" : "") +
           (answer.retried ? " · 已重新生成" : "") +
           (answer.stop_reason === "repetition" ? " · 已在重复处停止" :
             answer.ended ? "" : " · 回复达到长度上限") +
-          (!useMemory && kept > 16 ? " · 已使用最近 7 轮前文" : "");
+          (turns ? " · 已使用最近 " + turns + " 轮前文" : "");
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
   } catch (error) {
     progress.textContent = error.message;
+    if (hs && useMemory && error.message.includes("记忆已变化")) {
+      progress.textContent += "。点「重新开始对话」后即可重试。";
+    }
   } finally {
     busy = false;
     byId("send").disabled = model.disabled = message.disabled = thinking.disabled = protection.disabled = false;
@@ -630,11 +630,17 @@ message.onkeydown = (event) => {
     memoryEnabled = status.memory === true;
     hs = status.hindsight || null;
     if (hs) {
+      memoryRevision = hs.revision ?? null;
+      // Keep independent, visible Thinking preferences for ordinary chat and local RAG.
+      const modes = {chat: thinking.checked, memory: false};
+      const activeMode = () => memoryUse.checked ? "memory" : "chat";
+      memoryUse.onchange = () => { thinking.checked = modes[activeMode()]; };
+      thinking.onchange = () => { modes[activeMode()] = thinking.checked; };
       byId("hs-model").textContent = "记忆库 " + hs.bank + " · 提取 " + hs.retain +
-        " · 检索和核验 " + hs.model + " @ " + hs.judge;
+        " · 检索在本机完成，回答由 Mini-Me V8 生成";
     }
     routeId = status.route_id || "";
-    byId("share-option").hidden = !status.destination;
+    byId("share-option").hidden = !status.destination || !!hs;
     byId("rank-host").textContent = status.destination || "";
     byId("organize").hidden = !status.extract;
     byId("memory").hidden = !memoryEnabled || !!hs;

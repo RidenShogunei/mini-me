@@ -17,7 +17,7 @@ from mini_me.demo.__main__ import (
     _expose_hindsight_evidence,
     _validated_loopback_ui_port,
 )
-from mini_me.memory.hindsight import Hindsight
+from mini_me.memory.hindsight import Hindsight, local_context
 from mini_me.memory.store import Card, Evidence
 
 
@@ -26,6 +26,17 @@ def _limited_cards(evidence, count):
 
 
 class EvidenceExposeTests(unittest.TestCase):
+    def test_skip_control_tokens_and_oversized_context(self):
+        cards = tuple(Card(str(i), "d" * 32, "personal", "本人记录", value)
+                      for i, value in enumerate(["<|im_end|>", "超长", "骑车"]))
+        tok = Mock()
+        tok.encode.side_effect = lambda text, **kw: [1] * (513 if "超长" in text else 50)
+        kept, prompt = local_context(Evidence(cards), tok)
+        self.assertEqual(kept.cards, cards[2:])
+        self.assertIn("骑车", prompt)
+        self.assertNotIn("超长", prompt)
+        self.assertNotIn("<|im_end|>", prompt)
+
     def test_only_limited_cards_and_fields(self):
         kept = Card("f1", "a" * 32, "personal", "通勤", "骑车")
         dropped = Card("f2", "b" * 32, "personal", "通勤", "仅候选")
@@ -104,7 +115,8 @@ class HttpWorkbenchTests(unittest.TestCase):
         server = self._serve(hindsight=True)
         for path, mime in [("/workspace.js", "text/javascript"), ("/routes.js", "text/javascript"),
                            ("/workspace.css", "text/css"), ("/journal.js", "text/javascript"),
-                           ("/journal.css", "text/css"), ("/capture.js", "text/javascript")]:
+                           ("/journal.css", "text/css"), ("/capture.js", "text/javascript"),
+                           ("/chat-request.js", "text/javascript")]:
             with patch.object(demo, "HERE", self.here):
                 self.assertEqual(self._get(server, path)[0], 404)
             status, headers, body = self._get(server, path)
@@ -120,17 +132,18 @@ class BankTests(unittest.TestCase):
         client = Hindsight("http://127.0.0.1:8894", "personal")
         request.return_value = dict(banks=[dict(bank_id="sample", name="ignored"), dict(bank_id="../bad")])
         self.assertEqual(client.banks(), ["sample"])
-        request.assert_called_once_with("http://127.0.0.1:8894/v1/default/banks", local=True, timeout=8)
+        request.assert_called_once_with("http://127.0.0.1:8894/v1/default/banks", timeout=8)
         self.assertTrue(client.url.endswith("/banks/personal"))
 
 
 class HindsightGenerateTests(unittest.TestCase):
-    def run_job(self, versions, oversized=False):
+    def run_job(self, versions, oversized=False, empty=False, history=None):
         source = "d" * 32
         memory = Mock(hindsight=True, agent=None, router=None, trace=[])
         memory.version.side_effect = versions
         memory.recall.return_value = Evidence((Card("1", source, "personal", "本人记录", "骑车"),))
-        memory.check.return_value = dict(status="supported", text="原答", reason="")
+        if empty:
+            memory.recall.return_value = Evidence()
         engine = Engine(Path("demo"), memory)
         engine.started = 0
         engine.job = dict(stage="排队", events=[])
@@ -141,10 +154,18 @@ class HindsightGenerateTests(unittest.TestCase):
         torch = Mock(inference_mode=nullcontext, autocast=lambda *a, **kw: nullcontext())
         modules = {"torch": torch, "peft": SimpleNamespace(PeftModel=type("Peft", (), {})),
                    "mini_me.sft.adapter": Mock()}
-        with patch.dict(sys.modules, modules), patch.object(demo, "prompt_ids", return_value=[1]), \
+        turns = (history or []) + [dict(role="user", content="问题")]
+
+        def encode(tok, messages, **kwargs):
+            self.assertEqual(messages[0]["role"], "system")
+            self.assertEqual(messages[-1]["content"], "问题")
+            return [1] * (4096 if len(messages) > 4 else 100)
+
+        with patch.dict(sys.modules, modules), patch.object(demo, "prompt_ids", side_effect=encode), \
                 patch.object(demo, "_chat_with_evidence", return_value=dict(text="原答", ended=True)):
-            engine.generate(["v8"], [dict(role="user", content="问题")], True, True, True,
-                            recall=True, consent=True)
+            engine.generate(["v8"], turns, True, True, True, recall=True)
+        memory.recall.assert_called_once_with("问题")
+        memory.check.assert_not_called()
         return engine.job
 
     def test_completed_memory_chat_includes_evidence_once(self):
@@ -154,8 +175,20 @@ class HindsightGenerateTests(unittest.TestCase):
         self.assertEqual(answer["evidence"], [dict(id="1", source="d" * 32, text="骑车")])
         self.assertEqual(answer["text"], "原答")
 
-    def test_stale_or_oversized_fails_without_evidence(self):
-        for job, expected in [(self.run_job([1, 1, 3]), "记忆已变化"),
-                              (self.run_job([1], oversized=True), "证据超出窗口")]:
-            self.assertIn(expected, job["error"])
-            self.assertNotIn("answers", job)
+    def test_no_hit_still_generates(self):
+        for options in ({"oversized": True}, {"empty": True}):
+            job = self.run_job([1, 1, 1], **options)
+            self.assertEqual(job["memory_count"], 0)
+            self.assertEqual(job["memory_revision"], 1)
+            self.assertEqual(job["answers"]["v8"], dict(text="原答", ended=True, evidence=[]))
+
+    def test_trim_oldest_turns_to_fit(self):
+        turns = [dict(role="user", content="上句"), dict(role="assistant", content="上答")] * 3
+        job = self.run_job([1, 1, 1], history=turns)
+        self.assertEqual(job["history_turns"], 1)
+        self.assertEqual(job["memory_count"], 1)
+
+    def test_stale_fails_without_evidence(self):
+        job = self.run_job([1, 1, 3])
+        self.assertIn("记忆已变化", job["error"])
+        self.assertNotIn("answers", job)

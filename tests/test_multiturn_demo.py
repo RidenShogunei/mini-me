@@ -27,6 +27,14 @@ class ContextTests(unittest.TestCase):
             tokenize=True, add_generation_prompt=True, enable_thinking=False)
         self.assertEqual(rows[0]["content"], "合成证据")
 
+    def test_v8_merges_history_repair_and_memory_in_one_system_turn(self):
+        tok = Mock()
+        tok.apply_chat_template.return_value = [1]
+        rows = [message("system", "修复提示"), message("system", "记忆"), message("user", "追问")]
+        prompt_ids(tok, rows, v8=True, thinking=False, protection=True)
+        prompt = tok.apply_chat_template.call_args.args[0]
+        self.assertEqual(prompt, [message("system", V8_ROLE + "\n修复提示\n记忆"), rows[-1]])
+
     def test_v8_requires_its_own_base_and_weights(self):
         with tempfile.TemporaryDirectory() as tmp:
             engine = Engine(Path(tmp) / "sft")

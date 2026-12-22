@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .provider import Chat, endpoint, request
+from .provider import endpoint, request
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT = REPO.parent / "Mini-Me-Local" / "memory-v4"
@@ -16,9 +16,7 @@ DEFAULT = REPO.parent / "Mini-Me-Local" / "memory-v4"
 
 def settings(path):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"))
-    chat = cfg["chat"]
     retain = cfg["retain"]
-    Chat(chat["url"], chat["model"], chat.get("key_env", ""))
     url = retain["url"].rstrip("/")
     parts = urlsplit(url)
     if parts.hostname == "host.docker.internal" and not retain.get("key_env"):
@@ -35,8 +33,6 @@ def settings(path):
     elif model == "MiniMax-M3.1-Flash":
         extra = {"reasoning_effort": "low"}
     return dict(MINIME_MODEL_DIR=path.parent.resolve().as_posix(),
-                MINIME_CHAT_URL=chat["url"], MINIME_CHAT_MODEL=chat["model"],
-                MINIME_CHAT_KEY_ENV=chat.get("key_env", ""),
                 MINIME_RETAIN_LABEL=f"{model} @ {parts.netloc}",
                 MINIME_HS_URL="http://127.0.0.1:8894", MINIME_CONTROL_PORT="9994",
                 HINDSIGHT_API_LLM_PROVIDER=retain["provider"],
@@ -55,7 +51,7 @@ def main():
         parser.error("请在仓库外配置模型和审核目录")
     env = settings(args.config.resolve())
     try:
-        existing = request("http://127.0.0.1:8804/api/status", timeout=2, local=True)
+        existing = request("http://127.0.0.1:8804/api/status", timeout=2)
     except ValueError:
         existing = None
     if existing is not None:
@@ -77,7 +73,7 @@ def main():
                    env=dict(os.environ, **env), check=True)
     for _ in range(180):
         try:
-            if request(env["MINIME_HS_URL"] + "/health", local=True, timeout=4).get("status") == "healthy":
+            if request(env["MINIME_HS_URL"] + "/health", timeout=4).get("status") == "healthy":
                 break
         except ValueError:
             pass

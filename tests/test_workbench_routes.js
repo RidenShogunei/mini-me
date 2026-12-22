@@ -11,6 +11,8 @@ const BASE = "http://127.0.0.1:9994";
 const {url, parse} = workbenchRoutes;
 const demo = path.join(__dirname, "../mini_me/demo");
 
+const {buildGenerateBody: build} = require("../mini_me/demo/chat-request.js");
+
 test("each native page has exactly one workbench link", () => {
   const html = fs.readFileSync(path.join(demo, "chat.html"), "utf8");
   const rail = html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)[1];
@@ -119,6 +121,59 @@ test("rejects invalid bases, pages, banks and document ids", () => {
   assert.equal(url(BASE, "overview", "x", "deadbeef"), null);
   assert.equal(url(BASE, "documents", "x", "not-hex"), null);
   assert.equal(url(BASE, "dashboard", "x"), null);
+});
+
+test("V8 generate payload matches chat send rules", () => {
+  const turn = {role: "user", content: "现在呢？"};
+  const base = {model: "v8", memoryUse: false, hindsight: false, routeId: "r1",
+    memoryRevision: 2, thinking: true, protection: true, shareConfirmed: false};
+  const plain = [];
+  for (let i = 0; i < 8; i++) {
+    plain.push({role: "user", content: "u" + i}, {role: "assistant", content: "a" + i});
+  }
+  const kept = build(plain, turn, base);
+  assert.equal(kept.messages.length, 15);
+  assert.equal(kept.messages[0].content, "u1");
+  assert.equal(kept.messages.at(-1).content, "现在呢？");
+  assert.equal("memory" in kept, false);
+
+  const leaked = [{role: "user", content: "secret", memory: true},
+    {role: "assistant", content: "from memory", memory: true}];
+  const noLeak = build([...plain, ...leaked], turn, base);
+  assert.ok(noLeak.messages.every((m) => m.content !== "secret" && m.content !== "from memory"));
+
+  const hsFirst = build([], turn, {...base, memoryUse: true, hindsight: true, routeId: "tab-a"});
+  assert.deepEqual(hsFirst, {models: ["v8"], mode: "chat", thinking: true, protection: true,
+    memory: true, route_id: "tab-a",
+    messages: [{role: "user", content: "现在呢？"}]});
+  assert.equal("memory_revision" in hsFirst, false);
+  assert.equal("share_memory" in hsFirst, false);
+
+  const hsFollow = build(
+    [{role: "user", content: "上回", memory: true}, {role: "assistant", content: "答", memory: true}],
+    turn,
+    {...base, memoryUse: true, hindsight: true, memoryRevision: 4, routeId: "tab-a"},
+  );
+  assert.equal(hsFollow.memory_revision, 4);
+  assert.equal(hsFollow.messages.length, 3);
+  assert.equal(hsFollow.share_memory, undefined);
+
+  const workspace = build(
+    plain, turn,
+    {...base, memoryUse: true, hindsight: false, shareConfirmed: true},
+  );
+  assert.deepEqual(workspace.messages, [turn]);
+  assert.equal(workspace.route_id, "r1");
+  assert.equal(workspace.share_memory, true);
+});
+
+test("Hindsight preview query does not ask for external consent", () => {
+  const source = fs.readFileSync(path.join(demo, "chat.js"), "utf8");
+  assert.doesNotMatch(source, /hsAction\("query", \{question, consent/);
+  assert.doesNotMatch(source, /hs\.judge/);
+  assert.match(source, /hsAction\("query", \{question\}\)/);
+  const html = fs.readFileSync(path.join(demo, "chat.html"), "utf8");
+  assert.doesNotMatch(html, /hs\.model/);
 });
 
 test("parse rejects foreign origins, credentials and malformed paths", () => {

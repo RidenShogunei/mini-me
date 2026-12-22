@@ -7,9 +7,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from mini_me.demo.__main__ import Engine
-from mini_me.memory.hindsight import Hindsight, HindsightWorkspace, select
+from mini_me.memory.hindsight import Hindsight, HindsightWorkspace
 from mini_me.memory.long_cases import transcript
-from mini_me.memory.provider import Chat, endpoint, request
+from mini_me.memory.provider import endpoint, request
 from mini_me.memory.start_v4 import main as launch, settings
 
 
@@ -18,7 +18,7 @@ class ApprovalTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
-        self.backend, self.complete = Mock(), Mock(return_value={"ids": [0]})
+        self.backend = Mock()
         self.workspace = self.open()
         self.ask = self.workspace.request
         self.backend.facts.side_effect = lambda source: [
@@ -30,7 +30,7 @@ class ApprovalTests(unittest.TestCase):
         self.backend.recall.return_value = self.rows
 
     def open(self):
-        return HindsightWorkspace(self.folder, "demo", backend=self.backend, complete=self.complete)
+        return HindsightWorkspace(self.folder, "demo", backend=self.backend)
 
     def approve(self):
         self.ask(dict(action="approve", source=self.source,
@@ -38,15 +38,15 @@ class ApprovalTests(unittest.TestCase):
 
     def test_long_text_intact_pending_hidden_and_durable(self):
         self.backend.retain.assert_called_once_with(self.source, transcript(20000))
-        self.assertFalse(self.workspace.recall("通勤", consent=True).cards)
-        self.complete.assert_not_called()
+        self.assertFalse(self.workspace.recall("通勤").cards)
+        self.backend.recall.assert_not_called()
         self.approve()
-        result = self.open().recall("通勤", consent=True)
+        result = self.open().recall("通勤")
         self.assertEqual([c.value for c in result.cards], ["骑车通勤"])
-        self.assertNotIn("仅待审", str(self.complete.call_args))
+        self.assertEqual(self.ask(dict(action="query", question="通勤"))["cards"][0]["text"], "骑车通勤")
         self.assertNotIn("骑车通勤", self.workspace.path.read_text())
         self.rows[0]["text"] = "修改后的记录"
-        self.assertFalse(self.workspace.recall("通勤", consent=True).cards)
+        self.assertFalse(self.workspace.recall("通勤").cards)
 
     def test_journal_opt_in_original_revocation_and_drift(self):
         from mini_me.sft.sources import load
@@ -104,7 +104,7 @@ class ApprovalTests(unittest.TestCase):
     def test_wrong_source_and_stale_digest(self):
         self.approve()
         self.rows[0]["document_id"] = "wrong"
-        self.assertFalse(self.workspace.recall("怎么走", consent=True).cards)
+        self.assertFalse(self.workspace.recall("怎么走").cards)
         with self.assertRaises(ValueError):
             self.ask(dict(action="approve", source=self.source, approved={"1": "wrong"}))
         with self.assertRaises(ValueError):
@@ -115,15 +115,15 @@ class ApprovalTests(unittest.TestCase):
         self.backend.delete.side_effect = ValueError()
         with self.assertRaises(ValueError):
             self.ask(dict(action="forget", source=self.source))
-        self.assertFalse(self.open().recall("通勤", consent=True).cards)
+        self.assertFalse(self.open().recall("通勤").cards)
         self.backend.delete.side_effect = None
         self.ask(dict(action="forget", source=self.source))
         self.assertEqual(self.ask(dict(action="sources"))["sources"], [])
 
     def test_consent_and_stale_tab(self):
-        for payload in [dict(action="retain", text="资料"), dict(action="query", question="通勤")]:
-            with self.assertRaises(ValueError):
-                self.ask(payload)
+        with self.assertRaises(ValueError):
+            self.ask(dict(action="retain", text="资料"))
+        self.assertEqual(self.ask(dict(action="query", question="通勤"))["cards"], [])
         engine = Engine(self.folder, self.workspace)
         engine.available = lambda: ["v8"]
         with self.assertRaises(ValueError):
@@ -134,10 +134,31 @@ class ApprovalTests(unittest.TestCase):
                                   memory=True, share_memory=consent, route_id="old"))
         self.backend.retain.assert_called_once()
 
-    def test_selection_rejects_invented_repeat_and_bool(self):
-        for ids in [[3], [1, 1], [True], [-1], "1", None]:
+    def test_local_order_privacy_and_relevance(self):
+        self.approve()
+        own, pending = self.rows
+        self.backend.recall.return_value = [
+            pending, dict(own, scores=dict(semantic=0.39, reranker=0.01))]
+        self.assertFalse(self.workspace.recall("无关问题").cards)
+        for scores in [dict(semantic=0.6, reranker=0.01), dict(semantic=None, reranker=0.8)]:
+            self.backend.recall.return_value = [pending, dict(own, scores=scores)]
+            self.assertEqual([card.id for card in self.workspace.recall("通勤").cards], ["1"])
+
+    def test_local_followup_revision(self):
+        engine = Engine(self.folder, self.workspace)
+        engine.available = lambda: ["v8"]
+        payload = dict(models=["v8"], memory=True, route_id=engine.route_id, messages=[
+            dict(role="user", content="怎么通勤？"), dict(role="assistant", content="骑车。"),
+            dict(role="user", content="那辆车叫什么？")])
+        revision = self.workspace.version()
+        with patch("mini_me.demo.__main__.threading.Thread") as thread:
             with self.assertRaises(ValueError):
-                select("question", self.rows, Mock(return_value=dict(ids=ids)))
+                engine.start(dict(payload, share_memory=True))
+            self.approve()
+            with self.assertRaises(ValueError):
+                engine.start(dict(payload, memory_revision=revision))
+            engine.start(dict(payload, memory_revision=self.workspace.version()))
+            thread.return_value.start.assert_called_once()
 
 
 class ProviderTests(unittest.TestCase):
@@ -156,7 +177,7 @@ class ProviderTests(unittest.TestCase):
                 self.assertNotIn("--open", options)
 
     @patch.dict(os.environ, {"TEST_HS_PROVIDER": "dummy-value"})
-    def test_independent_model_configs(self):
+    def test_retain_only_config_ignores_legacy_chat(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "profile.json"
             config = dict(retain=dict(provider="minimax", model="MiniMax-M3",
@@ -164,8 +185,10 @@ class ProviderTests(unittest.TestCase):
                           chat=dict(url="http://127.0.0.1:11434/v1", model="local"))
             path.write_text(json.dumps(config), encoding="utf8")
             env = settings(path)
-            self.assertEqual(env["MINIME_CHAT_MODEL"], "local")
-            self.assertEqual(env["MINIME_CHAT_KEY_ENV"], "")
+            del config["chat"]
+            path.write_text(json.dumps(config), encoding="utf8")
+            self.assertEqual(env, settings(path))
+            self.assertFalse(any(key.startswith("MINIME_CHAT") for key in env))
             self.assertEqual(env["HINDSIGHT_API_LLM_MODEL"], "MiniMax-M3")
             self.assertNotIn("dummy-value", env["MINIME_RETAIN_LABEL"])
             self.assertNotIn("dummy-value", path.read_text())
@@ -174,7 +197,7 @@ class ProviderTests(unittest.TestCase):
     def test_local_list_supports_document_filter(self, opener):
         opener.return_value.open.return_value.__enter__.return_value.read.return_value = b"{}"
         url = "http://127.0.0.1:8894/memories/list?document_id=xyz&limit=100"
-        self.assertEqual(request(url, local=True), {})
+        self.assertEqual(request(url), {})
         self.assertEqual(opener.return_value.open.call_args.args[0].full_url, url)
 
     def test_destinations(self):
@@ -186,14 +209,9 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Hindsight("http://localhost:8888", "../other")
 
-    @patch("mini_me.memory.provider.request")
-    def test_custom_chat(self, call):
-        chat = Chat("http://127.0.0.1:11434/v1", "local-test")
-        call.return_value = dict(choices=[dict(message=dict(content='{"ids":[]}'))])
-        self.assertEqual(chat("prompt", {}), {"ids": []})
-        call.return_value = dict(choices=[dict(finish_reason="length", message=dict(content="{}"))])
+    def test_hindsight_transport_is_local_only(self):
         with self.assertRaises(ValueError):
-            chat("prompt", {})
+            request("https://example.com/v1")
 
     def test_document_isolation(self):
         h = Hindsight("http://localhost:8888", "demo")

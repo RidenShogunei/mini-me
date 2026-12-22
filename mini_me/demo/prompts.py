@@ -12,7 +12,7 @@ def prompt_ids(tok, messages, *, v8, thinking, protection):
     prompt = repair_history(messages) if protection else messages
     if v8:
         role = V8_ROLE
-        if prompt[0]["role"] == "system":
+        while prompt and prompt[0]["role"] == "system":
             role += "\n" + prompt[0]["content"]
             prompt = prompt[1:]
         prompt = [dict(role="system", content=role), *prompt]

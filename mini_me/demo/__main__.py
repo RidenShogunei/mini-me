@@ -91,6 +91,18 @@ def _expose_hindsight_evidence(revision, memory, evidence):
     return [dict(id=card.id, source=card.source, text=card.value) for card in evidence.cards]
 
 
+def _memory_prompt(memory, evidence, tok):
+    if getattr(memory, "hindsight", False):
+        from mini_me.memory.hindsight import local_context
+        return local_context(evidence, tok)
+    limited = evidence.limited(tok, changes=True)
+    if memory.agent and len(limited.cards) != len(evidence.cards):
+        raise ValueError("证据超出窗口，请缩小查询范围")
+    if not limited.cards:
+        raise ValueError("没有适合当前窗口的记忆")
+    return limited, limited.context(changes=True)
+
+
 class Engine:
     def __init__(self, root, memory=None):
         self.memory = memory
@@ -123,17 +135,21 @@ class Engine:
         if type(consent) is not bool or consent and not recall:
             raise ValueError("外发同意仅适用于本轮记忆查询")
         if self.hindsight and recall:
-            if not consent or payload.get("route_id") != self.route_id:
-                raise ValueError("请刷新并确认本轮模型和记忆库")
+            if consent or payload.get("route_id") != self.route_id:
+                raise ValueError("本地记忆模式已变更，请刷新页面")
         elif consent and (payload.get("route_id") != self.route_id
                         or not self.memory or not self.memory.router or not self.memory.router.external):
             raise ValueError("排序服务已变化，请刷新页面并重新确认")
         if type(recall) is not bool or (recall and (
-                not self.memory or not chat or models != ["v8"] or len(messages) != 1)):
-            raise ValueError("记忆查询只支持已启用记忆的 V8 单条提问")
+                not self.memory or not chat or models != ["v8"] or (not self.hindsight and len(messages) != 1))):
+            raise ValueError("记忆查询仅支持 V8 对话，旧版记忆仅支持单条提问")
         with self.guard:
             if self.job.get("running"):
                 raise ValueError("已有生成任务正在运行")
+            if recall and self.hindsight and "memory_revision" in payload:
+                revision = payload["memory_revision"]
+                if type(revision) is not int or revision != self.memory.version():
+                    raise ValueError("记忆已变化，请重新开始对话")
             agent = getattr(self.memory, "agent", None)
             if (agent and agent.serial
                     and self.memory.job is not None and not self.memory.job.done()):
@@ -178,19 +194,41 @@ class Engine:
                 self.job = {}
             return result
 
+    def _recall(self, question, consent):
+        self._release_for_agent()
+        self.update(stage="Hindsight 本机检索" if self.hindsight else
+                    "本地大模型检索记忆" if self.memory.agent else "核对本人记忆")
+        revision = self.memory.version()
+        if self.hindsight:
+            self.update(memory_revision=revision)
+            evidence = self.memory.recall(question)
+        else:
+            evidence = self.memory.recall(question, consent=consent)
+        if self.memory.agent or self.hindsight:
+            self.update(memory_trace=self.memory.trace.copy())
+        return revision, evidence
+
+    def _fit_prompt(self, messages, v8, thinking, protection, local_rag):
+        budget = 768 if thinking else 192
+        while True:
+            ids = prompt_ids(self.tok, messages, v8=v8, thinking=thinking, protection=protection)
+            if len(ids) + budget <= 4096:
+                break
+            if not local_rag or len(messages) <= 2:
+                raise ValueError(f"前文超过窗口。请缩短对话并为回复预留 {budget} 个 token。")
+            # Retain the memory instruction and latest question, evict one complete turn.
+            messages = [messages[0], *messages[3:]]
+        if local_rag:
+            self.update(history_turns=(len(messages) - 2) // 2)
+        return messages, ids, budget
+
     def generate(self, models, messages, chat, thinking, protection, recall=False, consent=False):
         started = time.monotonic()
         answers = {}
         try:
             if recall:
-                self._release_for_agent()
-                self.update(stage="Hindsight 检索并选择证据" if self.hindsight else
-                            "本地大模型检索记忆" if self.memory.agent else "核对本人记忆")
-                revision = self.memory.version()
-                evidence = self.memory.recall(messages[-1]["content"], consent=consent)
-                if self.memory.agent or self.hindsight:
-                    self.update(memory_trace=self.memory.trace.copy())
-                if not evidence.cards:
+                revision, evidence = self._recall(messages[-1]["content"], consent)
+                if not evidence.cards and not self.hindsight:
                     self.update(stage="缺少可核实的记忆", memory_count=0,
                                 answers={"v8": dict(text=evidence.guard(""), ended=True)})
                     return
@@ -212,18 +250,10 @@ class Engine:
             self.update(stage="加载分词器")
             self.tok = self.tok or tokenizer(base)
             if recall:
-                selected = len(evidence.cards)
-                evidence = evidence.limited(self.tok, changes=True)
-                if (self.memory.agent or self.hindsight) and len(evidence.cards) != selected:
-                    raise ValueError("证据超出窗口，请缩小查询范围")
-                if not evidence.cards:
-                    raise ValueError("没有适合当前窗口的记忆")
+                evidence, context = _memory_prompt(self.memory, evidence, self.tok)
                 self.update(memory_count=len(evidence.cards))
-                messages = [dict(role="system", content=evidence.context(changes=True)), *messages]
-            ids = prompt_ids(self.tok, messages, v8=v8, thinking=thinking, protection=protection)
-            budget = 768 if thinking else 192
-            if len(ids) + budget > 4096:
-                raise ValueError(f"前文超过窗口。请缩短对话并为回复预留 {budget} 个 token。")
+                messages = [dict(role="system", content=context), *messages]
+            messages, ids, budget = self._fit_prompt(messages, v8, thinking, protection, recall and self.hindsight)
             self.update(tokens=len(ids))
             if self.model is None:
                 self.update(stage=f"加载 {base.name} 基座")
@@ -258,7 +288,7 @@ class Engine:
                         previous = messages[-2]["content"] if len(messages) > 2 else ""
                         answers[name] = _chat_with_evidence(
                             self.model, self.tok, ids, budget, self.update, previous,
-                            agent_recall=recall and (self.hindsight or bool(self.memory.agent)),
+                            agent_recall=recall and bool(self.memory.agent),
                             sample=name in ("v6", "v7", "v8"), thinking=thinking, protection=protection)
                     else:
                         answers[name] = decode(self.model, self.tok, [ids], 192)[0]
@@ -266,11 +296,6 @@ class Engine:
                     if revision != self.memory.version():
                         raise ValueError("记忆已变化，请重新查询")
                     if self.hindsight:
-                        self.update(stage="语义核验 V8 原答")
-                        verdict = self.memory.check(messages[-1]["content"], evidence, answers[name]["text"])
-                        answers[name].update(text=verdict["text"], verdict=verdict["status"],
-                                             evidence_fallback=verdict["status"] != "supported",
-                                             review_reason=verdict["reason"])
                         answers[name]["evidence"] = _expose_hindsight_evidence(
                             revision, self.memory, evidence)
                     elif self.memory.agent:
@@ -336,6 +361,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, job) if self.path == "/api/job/" + job.get("id", "?") else self.send(404, {})
         assets = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
                   "/app.js": ("app.js", "text/javascript"), "/chat": ("chat.html", "text/html"),
+                  "/chat-request.js": ("chat-request.js", "text/javascript"),
                   "/chat.js": ("chat.js", "text/javascript"),
                   "/journal.js": ("journal.js", "text/javascript"),
                   "/capture.js": ("capture.js", "text/javascript"),
