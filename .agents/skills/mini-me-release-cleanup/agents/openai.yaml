@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mini-Me 版本清理"
+  short_description: "交付前检查冗余代码、无效文件和跨模块耦合，清理后复测并说明保留项"
+  default_prompt: "使用 $mini-me-release-cleanup 对本次 Mini-Me 版本做清理、复测并报告保留项。"

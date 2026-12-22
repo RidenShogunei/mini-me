@@ -14,3 +14,8 @@ if [ -n "$blocked" ]; then
 fi
 
 git diff --cached --check "$@"
+
+# Inspect the staged versions even when the worktree contains partial edits.
+python=python
+command -v python >/dev/null 2>&1 || python=python3
+"$python" -I -B .agents/skills/mini-me-release-cleanup/scripts/check.py --quick

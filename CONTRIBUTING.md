@@ -42,9 +42,19 @@ git commit -m "docs: 更新首版管线说明"
 git status --short --branch
 ```
 
-提交钩子按本次暂存的 [忽略规则](.gitignore) 检查索引中的文件路径，包括强行暂存的文件，并检查差异中的空白错误。它无法识别普通文档里的真实聊天、密钥或重复业务逻辑，需要审阅差异。误暂存时用 `git restore --staged -- <路径>` 保留工作区文件。
+提交钩子按本次暂存的 [忽略规则](.gitignore) 检查索引中的文件路径，包括强行暂存的文件，并检查差异中的空白错误。它还检查索引中的 Python 语法、完全相同的源文件和 Ruff 的 F 类问题。本地 Python 环境缺少 Ruff 时会提示降级。检查程序无法识别普通文档里的真实聊天、密钥或全部重复业务逻辑，需要审阅差异。误暂存时用 `git restore --staged -- <路径>` 保留工作区文件。
 
 ## 每次交付前的清理
+
+每次更新按 [Mini-Me 版本清理技能](.agents/skills/mini-me-release-cleanup/SKILL.md) 执行。使用独立的开发环境安装 [检查依赖](requirements/quality.txt)，无需修改推理或训练环境。完整检查还需要 Node.js。首次安装依赖后，每次运行后两条命令即可检查暂存快照。清理后再跑下方清单及回归测试。
+
+```sh
+python -m pip install -r requirements/quality.txt
+git hook run pre-commit
+python -B .agents/skills/mini-me-release-cleanup/scripts/check.py
+```
+
+脚本用临时目录检查索引内的源码，不执行模型业务，不删除或改写工作区文件。Python 语法、Ruff F 类错误、JavaScript 语法和 Pylint 发现的循环导入会阻止完整检查通过。相同文件、相似代码、未用私有成员和复杂分支只列为复核项。跨层耦合与失效配置仍需结合调用链判断。临时目录随检查结束清理。
 
 | 范围 | 必须核对的内容 |
 | --- | --- |
@@ -67,7 +77,7 @@ git diff origin/main...HEAD
 
 1. 准备发布分支时重新核对 `origin/main`。主线有变化时先在任务分支解决冲突，重跑检查。共享分支不改写已发布的历史。
 2. 按 [PR 模板](.github/pull_request_template.md) 提交变更说明，列出验证证据、清理结果和回退路径。任何真实数据验证仅报告脱敏汇总。
-3. [仓库检查](.github/workflows/repository.yml) 在发往主线的 PR 和主线推送上运行文件及空白检查。业务测试随模块落地接入 CI，使用合成数据。检查失败先修复，未运行的验证要显式说明。
+3. [仓库检查](.github/workflows/repository.yml) 在发往主线的 PR、主线推送和 `v*` 版本标签推送时运行完整静态检查和合成测试，也支持手动运行。CI 只执行确定性的检查与测试。技能中需判断的项目由交付者复核并在 PR 中说明。检查失败先修复，未运行的验证要显式说明。
 4. 审查通过后默认用 squash 合并。核对主线结果并用 `git pull --ff-only` 同步本地主线。确认内容已合入、没有独有工作后再清理对应任务分支。Git 拒绝安全删除时先查差异。
 
 ## 版本与回退

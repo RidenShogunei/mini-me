@@ -93,3 +93,8 @@ Thumbs.db
 *.bak
 *.orig
 *.rej
+*.tmp
+*.partial
+*.backup
+*.old
+.ipynb_checkpoints/

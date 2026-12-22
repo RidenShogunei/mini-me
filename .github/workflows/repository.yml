@@ -5,6 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,13 +19,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check tracked paths and whitespace
+      - name: Install isolated development checks
+        run: |
+          python3 -m venv "$RUNNER_TEMP/quality"
+          "$RUNNER_TEMP/quality/bin/python" -m pip install -r requirements/quality.txt
+          echo "$RUNNER_TEMP/quality/bin" >> "$GITHUB_PATH"
+      - name: Check staged paths, whitespace and Python
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
             BASE=$(git hash-object -t tree --stdin </dev/null)
           fi
           git -c core.hooksPath=.githooks hook run pre-commit -- "$BASE"
-      - name: Test dialogue cleaning with synthetic conversations
+      - name: Review duplication, module dependencies and JavaScript syntax
+        run: python -I -B .agents/skills/mini-me-release-cleanup/scripts/check.py
+      - name: Test workbench navigation
+        run: node --test tests/test_workbench_routes.js
+      - name: Run synthetic Python tests
         run: python3 -B -m unittest discover -s tests -v
